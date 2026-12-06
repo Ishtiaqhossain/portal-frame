@@ -1,5 +1,7 @@
 package com.portalhacks.frame
 
+import android.content.Context
+import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
@@ -14,10 +16,16 @@ import java.util.TimeZone
  *
  * Each [Slide.id] is `dropbox:id:<file id>`. A file ID does not change when the file moves
  * or the access token changes, so [ImageLoader] downloads each photo one time only.
+ *
+ * The album is not the whole folder: [fetch] returns today's set from [DropboxLibrary].
  */
 internal object DropboxSource : PhotoProvider {
     const val SCHEME = "dropbox:"
+    private const val TAG = "PortalFrame"
     private const val LIST_LIMIT = 2000
+
+    /** Download this many photos early on a new day (30 minutes at 6 seconds each). */
+    private const val PREFETCH_MAX = 300
 
     override val displayName: String = "Dropbox"
 
@@ -31,34 +39,54 @@ internal object DropboxSource : PhotoProvider {
 
     fun albumUrl(path: String): String = SCHEME + path.ifEmpty { "/" }
 
+    /**
+     * Today's photos for the album: sync the index with Dropbox, then take today's set from
+     * [DropboxLibrary]. When Dropbox cannot be reached, today's set comes from the saved index.
+     */
     @Throws(Exception::class)
     override fun fetch(url: String): Album {
         val ctx = FrameApp.appContext
         val path = pathOf(url)
-        val entries = JSONArray()
-        var page =
-            DropboxApi.rpc(
-                DropboxAuth.accessToken(ctx),
-                "files/list_folder",
-                JSONObject()
-                    .put("path", path)
-                    .put("recursive", true)
-                    .put("include_non_downloadable_files", false)
-                    .put("limit", LIST_LIMIT),
-            )
-        while (true) {
-            val batch = page.optJSONArray("entries") ?: JSONArray()
-            for (i in 0 until batch.length()) entries.put(batch.get(i))
-            if (!page.optBoolean("has_more")) break
-            page =
-                DropboxApi.rpc(
-                    DropboxAuth.accessToken(ctx),
-                    "files/list_folder/continue",
-                    JSONObject().put("cursor", page.getString("cursor")),
-                )
+        val lib = DropboxLibrary.forAlbum(ctx, url)
+        try {
+            lib.sync(ctx, path)
+        } catch (e: IOException) {
+            if (lib.allIds().isEmpty()) throw e
+            Log.w(TAG, "dropbox: sync failed, using the saved index", e)
         }
-        val tzOffsetMs = TimeZone.getDefault().getOffset(System.currentTimeMillis()).toLong()
-        return Album(titleOf(path), DropboxListing.slides(entries, tzOffsetMs))
+        val prefs = ctx.getSharedPreferences(ConfigReceiver.PREFS, Context.MODE_PRIVATE)
+        val today =
+            lib.today(
+                day = DailyPlan.dayKey(),
+                localDate = DailyPlan.localDate(),
+                seen = DropboxSeen.snapshot(ctx),
+                previousShown = DropboxSeen.previousDayCount(ctx),
+                delayMs = prefs.getLong(ConfigReceiver.KEY_DELAY_MS, ConfigReceiver.DEFAULT_DELAY_MS),
+                pairs = prefs.getBoolean(ConfigReceiver.KEY_PAIRS, ConfigReceiver.DEFAULT_PAIRS),
+            )
+        if (today.newDay) startNewDay(ctx, lib, today)
+        val slides = today.ids.mapNotNull { lib.entry(it) }.map { Slide(SCHEME + it.id, null, it.timeMs) }
+        return Album(titleOf(path), slides)
+    }
+
+    /**
+     * On a new day: delete cached photos that are not in today's or yesterday's set, then
+     * download the first photos of today's set in the background.
+     */
+    private fun startNewDay(
+        ctx: Context,
+        lib: DropboxLibrary,
+        today: DropboxLibrary.Today,
+    ) {
+        val keep = (today.ids + today.previous).mapTo(HashSet()) { SCHEME + it }
+        val drop = lib.allIds().map { SCHEME + it }.filter { it !in keep }
+        val first = today.ids.take(PREFETCH_MAX).map { SCHEME + it }
+        Thread({
+            val deleted = DropboxCache.delete(ctx, drop)
+            var fetched = 0
+            for (id in first) if (DropboxCache.ensure(ctx, id)) fetched++
+            Log.i(TAG, "dropbox: new day, ${today.ids.size} photos; deleted $deleted, downloaded $fetched")
+        }, "DropboxPrefetch").apply { isDaemon = true }.start()
     }
 
     /** The subfolders of [path], sorted by name, for the folder picker in Settings. */
@@ -96,13 +124,10 @@ internal object DropboxSource : PhotoProvider {
     private fun titleOf(path: String): String = path.substringAfterLast('/').ifEmpty { "Dropbox" }
 }
 
-/** Pure functions that turn a Dropbox folder listing into slides. No Android calls, so unit tests can run them. */
+/** Pure functions that turn Dropbox folder entries into index entries. No Android calls, so unit tests can run them. */
 internal object DropboxListing {
     /** File types that Dropbox can make a thumbnail of and that are photos. */
     private val IMAGE_EXTS = setOf("jpg", "jpeg", "png", "heic", "heif", "webp", "gif", "bmp", "tif", "tiff")
-
-    /** Upper limit of photos for each album, so that the album cache in SharedPreferences stays small. */
-    const val MAX_PHOTOS = 5000
 
     // "2024-07-12 14.33.21.jpg" (Dropbox camera uploads), "IMG_20240712_143321.jpg", "PXL_20240712_143321123.jpg"
     private val FILE_DATE = Regex("""(?<!\d)(\d{4})-?(\d{2})-?(\d{2})[ _T-]?(\d{2})[.:\-]?(\d{2})[.:\-]?(\d{2})""")
@@ -118,23 +143,17 @@ internal object DropboxListing {
     private const val MINUTES = 59
 
     /**
-     * Slides for the file entries of a `files/list_folder` response. Newest photos come first.
+     * The index entry for one `files/list_folder` entry, or null if it is not a photo.
      * [tzOffsetMs] changes `client_modified` (a UTC instant) into a local wall-clock time,
      * which is the form that [Slide.timeMs] uses.
      */
-    fun slides(
-        entries: JSONArray,
+    fun entry(
+        e: JSONObject,
         tzOffsetMs: Long,
-    ): List<Slide> {
-        return (0 until entries.length())
-            .mapNotNull { entries.optJSONObject(it) }
-            .filter { isPhoto(it) }
-            .map { e ->
-                val time = timeOf(e.optString("path_display"), e.optString("client_modified"), tzOffsetMs)
-                Slide(DropboxSource.SCHEME + e.optString("id"), null, time)
-            }
-            .sortedByDescending { it.timeMs }
-            .take(MAX_PHOTOS)
+    ): IndexEntry? {
+        if (!isPhoto(e)) return null
+        val path = e.optString("path_display")
+        return IndexEntry(e.optString("id"), timeOf(path, e.optString("client_modified"), tzOffsetMs), path)
     }
 
     private fun isPhoto(e: JSONObject): Boolean {
@@ -205,4 +224,31 @@ internal object DropboxListing {
         // A non-lenient Calendar throws for a date that does not exist, for example 31 February.
         return runCatching { c.timeInMillis }.getOrNull()
     }
+}
+
+/** The disk cache for Dropbox photos. It uses the same files as [ImageLoader]. */
+internal object DropboxCache {
+    private const val MAX_IMAGE_BYTES = 30 * 1024 * 1024
+
+    /** Make sure that the photo [id] is in the disk cache. Downloads it if it is not. Returns false on failure. */
+    fun ensure(
+        ctx: Context,
+        id: String,
+    ): Boolean {
+        val f = ImageLoader.cacheFile(ctx, id)
+        if (f.exists() && f.length() > 0L) return true
+        return try {
+            val token = DropboxAuth.accessToken(ctx)
+            DropboxApi.downloadThumbnail(token, id.removePrefix(DropboxSource.SCHEME), f, MAX_IMAGE_BYTES)
+        } catch (e: IOException) {
+            Log.w("PortalFrame", "dropbox download failed $id", e)
+            false
+        }
+    }
+
+    /** Delete the cached files of these photo IDs. Returns how many files it deleted. */
+    fun delete(
+        ctx: Context,
+        ids: Collection<String>,
+    ): Int = ids.count { ImageLoader.cacheFile(ctx, it).delete() }
 }

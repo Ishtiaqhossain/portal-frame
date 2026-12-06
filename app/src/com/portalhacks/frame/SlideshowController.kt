@@ -1122,6 +1122,9 @@ class SlideshowController(
         }
     }
 
+    /** Called with the ID of each photo when it shows (both photos of a pair). */
+    var onShown: ((String) -> Unit)? = null
+
     /** The id of the photo currently displayed, or null if there isn't one. */
     fun currentId(): String? = items.getOrNull(index)?.id
 
@@ -1469,6 +1472,7 @@ class SlideshowController(
             return
         }
         val id = items[i].id
+        onShown?.invoke(id)
         lastShownId = id
         recentIds.remove(id)
         recentIds.addFirst(id)

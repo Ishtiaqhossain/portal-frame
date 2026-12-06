@@ -125,15 +125,8 @@ class ImageLoader(context: Context) {
         // Dropbox photos: a JPEG thumbnail at screen size, read with the stored login. The
         // file ID is stable, so the disk cache keeps each photo after the first download.
         if (DropboxSource.isSlideId(id)) {
-            val f = File(cacheDir, md5(id) + ".img")
-            if (!f.exists() || f.length() == 0L) {
-                val token = DropboxAuth.accessToken(ctx)
-                val fileId = id.removePrefix(DropboxSource.SCHEME)
-                if (!DropboxApi.downloadThumbnail(token, fileId, f, MAX_IMAGE_BYTES)) {
-                    return null
-                }
-            }
-            return decodeFile(f.absolutePath, reqW, reqH)
+            if (!DropboxCache.ensure(ctx, id)) return null
+            return decodeFile(File(cacheDir, md5(id) + ".img").absolutePath, reqW, reqH)
         }
         // Locally-pushed photos (the "AirDrop for Portal" drop) are absolute file paths
         // under filesDir/uploads — decode them straight off disk, honoring their EXIF
@@ -312,6 +305,13 @@ class ImageLoader(context: Context) {
     }
 
     companion object {
+        /** The disk cache file for the remote photo [id]. */
+        @JvmStatic
+        fun cacheFile(
+            ctx: Context,
+            id: String,
+        ): File = File(File(ctx.cacheDir, "photos").apply { mkdirs() }, md5(id) + ".img")
+
         private const val TAG = "PortalFrame"
 
         const val UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) " +

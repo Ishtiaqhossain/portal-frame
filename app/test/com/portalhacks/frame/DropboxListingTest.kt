@@ -1,6 +1,5 @@
 package com.portalhacks.frame
 
-import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -68,25 +67,20 @@ class DropboxListingTest {
     }
 
     @Test
-    fun slidesKeepsOnlyImageFilesNewestFirst() {
+    fun entryKeepsOnlyImageFiles() {
         fun file(
             id: String,
             path: String,
         ) = JSONObject()
             .put(".tag", "file").put("id", id).put("name", path.substringAfterLast('/'))
             .put("path_display", path).put("client_modified", "2020-01-01T00:00:00Z")
-        val entries =
-            JSONArray()
-                .put(JSONObject().put(".tag", "folder").put("name", "2024-07").put("path_display", "/P/2024-07"))
-                .put(file("id:old", "/P/2023-05/a.jpg"))
-                .put(file("id:new", "/P/2024-07/b.HEIC"))
-                .put(file("id:video", "/P/2024-07/c.mp4"))
-                .put(file("id:doc", "/P/2024-07/notes.txt"))
 
-        val slides = DropboxListing.slides(entries, 0L)
+        val photo = DropboxListing.entry(file("id:new", "/P/2024-07/b.HEIC"), 0L)
 
-        assertEquals(listOf("dropbox:id:new", "dropbox:id:old"), slides.map { it.id })
-        assertEquals(utc(2024, 7, 1), slides[0].timeMs)
+        assertEquals(IndexEntry("id:new", utc(2024, 7, 1), "/P/2024-07/b.HEIC"), photo)
+        assertNull(DropboxListing.entry(file("id:video", "/P/2024-07/c.mp4"), 0L))
+        assertNull(DropboxListing.entry(file("id:doc", "/P/2024-07/notes.txt"), 0L))
+        assertNull(DropboxListing.entry(JSONObject().put(".tag", "folder").put("name", "2024-07.jpg"), 0L))
     }
 
     @Test
