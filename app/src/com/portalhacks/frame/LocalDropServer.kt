@@ -77,7 +77,8 @@ class LocalDropServer(
         }
         server = s
         DropServerStatus.port = s.localPort
-        Log.i(TAG, "drop server listening — ${DropServerStatus.url(ctx) ?: "http://<device-ip>:${s.localPort}/"}")
+        // Log no URL: the full URL holds the drop token.
+        Log.i(TAG, "drop server listening on port ${s.localPort}")
         while (running.get()) {
             val sock = try {
                 s.accept()

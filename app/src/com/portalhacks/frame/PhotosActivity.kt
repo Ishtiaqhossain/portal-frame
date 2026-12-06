@@ -836,6 +836,6 @@ class PhotosActivity : Activity() {
             return 0 // Portal has only a front camera, which faces the user holding the phone
         }
 
-        private fun isPhotosLink(s: String): Boolean = PhotoSources.matches(s)
+        private fun isPhotosLink(s: String): Boolean = PhotoSources.isPublicLink(s)
     }
 }

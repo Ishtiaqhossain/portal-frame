@@ -26,6 +26,13 @@ internal object DropboxAuth {
     private const val REFRESH_MARGIN_MS = 5 * 60_000L
     private const val MS_PER_SECOND = 1000L
 
+    /**
+     * The scopes that the login asks for. With an explicit list, the token gets only these
+     * scopes, even if the app in the Dropbox App Console has more (for example, write access).
+     * `account_info.read` is for `users/get_current_account` (the account name in Settings).
+     */
+    const val SCOPES = "account_info.read files.metadata.read files.content.read"
+
     private const val KEY_REFRESH = "dropbox_refresh_token"
     private const val KEY_ACCESS = "dropbox_access_token"
     private const val KEY_ACCESS_EXPIRES = "dropbox_access_expires"
@@ -58,6 +65,7 @@ internal object DropboxAuth {
             .appendQueryParameter("code_challenge", Pkce.challenge(verifier))
             .appendQueryParameter("code_challenge_method", "S256")
             .appendQueryParameter("token_access_type", "offline")
+            .appendQueryParameter("scope", SCOPES)
             .build().toString()
     }
 
@@ -68,9 +76,13 @@ internal object DropboxAuth {
         code: String,
     ) {
         val p = prefs(ctx)
-        val verifier =
-            p.getString(KEY_VERIFIER, null)
-                ?: throw IOException("no login in progress; open the Dropbox link again")
+        val verifier = p.getString(KEY_VERIFIER, null)
+        // Never replace a connected account: the user must disconnect on the frame first.
+        if (verifier == null || isConnected(ctx)) {
+            val reason =
+                if (verifier == null) "no login in progress; open the Dropbox link again" else "already connected"
+            throw IOException("Dropbox login refused: $reason")
+        }
         val json =
             DropboxApi.postForm(
                 DropboxApi.TOKEN_URL,

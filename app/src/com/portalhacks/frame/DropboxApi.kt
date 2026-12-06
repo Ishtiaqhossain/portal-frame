@@ -17,7 +17,7 @@ import java.util.Locale
  * A small client for the Dropbox HTTP API. It uses [HttpURLConnection] directly, the same as
  * the other sources in this app (no HTTP library).
  *
- * The app requests only the read scopes `files.metadata.read` and `files.content.read`.
+ * The login requests only read scopes (see [DropboxAuth.SCOPES]).
  */
 internal object DropboxApi {
     private const val API = "https://api.dropboxapi.com/2/"
