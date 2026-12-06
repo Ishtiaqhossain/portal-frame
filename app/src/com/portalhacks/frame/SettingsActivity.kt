@@ -224,12 +224,13 @@ class SettingsActivity : ComponentActivity() {
                     }
                     Spacer(Modifier.height(14.dp))
                 } else {
-                    Body("Add a Google Photos or iCloud shared album to show your own photos.")
+                    Body("Add a Google Photos or iCloud shared album, or a Dropbox folder, to show your own photos.")
                     Spacer(Modifier.height(12.dp))
                 }
                 // One add-album screen — scan a QR or paste a link there.
                 PrimaryBtn("Add album") { gotoPhotos("scan") }
             }
+            DropboxCard { tick++ }
             DropCard()
             UploadsCard()
         }
@@ -548,6 +549,206 @@ class SettingsActivity : ComponentActivity() {
             }
         }
     }
+
+    /**
+     * "Dropbox": connect with a QR code (the phone does the login on the frame's LAN page),
+     * then choose a folder. Each chosen folder becomes an album (`dropbox:/path`).
+     * Hidden when the build has no Dropbox app key.
+     */
+    @Composable
+    private fun DropboxCard(onAlbumsChanged: () -> Unit) {
+        if (!DropboxAuth.isConfigured()) return
+        val ctx = LocalContext.current
+        var connected by remember { mutableStateOf(DropboxAuth.isConnected(ctx)) }
+        var connecting by remember { mutableStateOf(false) }
+        var picking by remember { mutableStateOf(false) }
+        Card("Dropbox") {
+            when {
+                connected ->
+                    DropboxConnected(
+                        picking = picking,
+                        onPicking = { picking = it },
+                        onDisconnected = {
+                            connected = false
+                            onAlbumsChanged()
+                        },
+                        onAlbumsChanged = onAlbumsChanged,
+                    )
+                connecting ->
+                    DropboxConnecting(
+                        onConnected = {
+                            connecting = false
+                            connected = true
+                            picking = true
+                        },
+                        onCancel = { connecting = false },
+                    )
+                else -> {
+                    Body("Show photos from a folder in your Dropbox. The folder stays private. Frame can only read it.")
+                    Spacer(Modifier.height(12.dp))
+                    PrimaryBtn("Connect Dropbox") { connecting = true }
+                }
+            }
+        }
+    }
+
+    /** Show the QR code for the phone login page, and wait until the login arrives. */
+    @Composable
+    private fun DropboxConnecting(
+        onConnected: () -> Unit,
+        onCancel: () -> Unit,
+    ) {
+        val ctx = LocalContext.current
+        var qr by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+        LaunchedEffect(Unit) {
+            DropServerService.start(ctx)
+            var u = DropServerStatus.url(ctx)
+            var tries = 0
+            while (u == null && tries < 24) {
+                delay(250)
+                u = DropServerStatus.url(ctx)
+                tries++
+            }
+            val ready = u ?: return@LaunchedEffect
+            val loginUrl = ready.replace("/?k=", "/dropbox?k=")
+            qr = withContext(Dispatchers.Default) { QrCodes.bitmap(loginUrl, 480) }
+            // The phone finishes the login on the LAN page; wait for the token to arrive.
+            while (!DropboxAuth.isConnected(ctx)) delay(1500)
+            onConnected()
+        }
+        val image = qr
+        if (image == null) {
+            Body(if (DropServerStatus.lanIp() == null) "Connect the frame to Wi-Fi first." else "Starting…")
+        } else {
+            Body("Scan this QR code with a phone on the same Wi-Fi. Then follow the steps on the phone.")
+            Spacer(Modifier.height(16.dp))
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Box(Modifier.clip(RoundedCornerShape(16.dp)).background(Color.White).padding(16.dp)) {
+                    Image(
+                        bitmap = image.asImageBitmap(),
+                        contentDescription = "QR code to connect Dropbox",
+                        modifier = Modifier.width(248.dp).aspectRatio(1f),
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        LinkText("Cancel") { onCancel() }
+    }
+
+    /** The account name, the folder picker, and Disconnect (two taps). */
+    @Composable
+    private fun DropboxConnected(
+        picking: Boolean,
+        onPicking: (Boolean) -> Unit,
+        onDisconnected: () -> Unit,
+        onAlbumsChanged: () -> Unit,
+    ) {
+        val ctx = LocalContext.current
+        var armed by remember { mutableStateOf(false) }
+        Body("Connected as ${DropboxAuth.accountName(ctx) ?: "Dropbox"}.")
+        Spacer(Modifier.height(12.dp))
+        if (picking) {
+            DropboxFolderPicker(
+                onPick = { path ->
+                    Albums.add(prefs, DropboxSource.albumUrl(path))
+                    onPicking(false)
+                    onAlbumsChanged()
+                },
+                onCancel = { onPicking(false) },
+            )
+        } else {
+            PrimaryBtn("Add a Dropbox folder") { onPicking(true) }
+        }
+        Spacer(Modifier.height(4.dp))
+        val label = if (armed) "Confirm: disconnect and remove Dropbox albums" else "Disconnect Dropbox"
+        LinkText(label, PortalColors.Red) {
+            if (armed) {
+                for (url in Albums.list(prefs)) if (DropboxSource.matches(url)) Albums.remove(prefs, url)
+                loader.executor().execute { DropboxAuth.disconnect(ctx) }
+                onDisconnected()
+            }
+            armed = !armed
+        }
+    }
+
+    /** Browse the Dropbox folders one level at a time and choose one. */
+    @Composable
+    private fun DropboxFolderPicker(
+        onPick: (String) -> Unit,
+        onCancel: () -> Unit,
+    ) {
+        var path by remember { mutableStateOf("") }
+        var folders by remember { mutableStateOf<List<DropboxSource.Folder>?>(null) }
+        var error by remember { mutableStateOf(false) }
+        LaunchedEffect(path) {
+            folders = null
+            error = false
+            try {
+                folders = withContext(Dispatchers.IO) { DropboxSource.subfolders(path) }
+            } catch (e: java.io.IOException) {
+                android.util.Log.w("PortalFrame", "dropbox: folder list failed", e)
+                error = true
+            } catch (e: org.json.JSONException) {
+                android.util.Log.w("PortalFrame", "dropbox: folder list failed", e)
+                error = true
+            }
+        }
+        Text(
+            if (path.isEmpty()) "Dropbox" else path,
+            color = PortalColors.Text,
+            fontSize = 17.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.MiddleEllipsis,
+        )
+        Spacer(Modifier.height(6.dp))
+        if (path.isNotEmpty()) FolderRow("‹  Back") { path = path.substringBeforeLast('/') }
+        val list = folders
+        when {
+            error -> Body("Frame could not read this folder. Check the Wi-Fi and try again.")
+            list == null -> Body("Loading…")
+            list.isEmpty() -> Body("This folder has no subfolders.")
+            else ->
+                Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
+                    for (f in list) FolderRow("📁  ${f.name}") { path = f.path }
+                }
+        }
+        Spacer(Modifier.height(12.dp))
+        val name = if (path.isEmpty()) "all of Dropbox" else path.substringAfterLast('/')
+        PrimaryBtn("Show photos from $name") { onPick(path) }
+        LinkText("Cancel") { onCancel() }
+    }
+
+    @Composable
+    private fun FolderRow(
+        label: String,
+        onClick: () -> Unit,
+    ) = Text(
+        label,
+        color = PortalColors.Text,
+        fontSize = 17.sp,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier =
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { onClick() }
+                .padding(horizontal = 8.dp, vertical = 12.dp),
+    )
+
+    @Composable
+    private fun LinkText(
+        label: String,
+        color: Color = PortalColors.Blue,
+        onClick: () -> Unit,
+    ) = Text(
+        label,
+        color = color,
+        fontSize = 16.sp,
+        fontWeight = FontWeight.Medium,
+        modifier =
+            Modifier.clip(RoundedCornerShape(8.dp)).clickable { onClick() }
+                .padding(horizontal = 12.dp, vertical = 14.dp),
+    )
 
     /** "Google Photos" / "iCloud" / "Link" for the album's URL. */
     private fun providerLabel(url: String): String =

@@ -122,6 +122,19 @@ class ImageLoader(context: Context) {
             }
             return decodeFile(f.absolutePath, reqW, reqH)
         }
+        // Dropbox photos: a JPEG thumbnail at screen size, read with the stored login. The
+        // file ID is stable, so the disk cache keeps each photo after the first download.
+        if (DropboxSource.isSlideId(id)) {
+            val f = File(cacheDir, md5(id) + ".img")
+            if (!f.exists() || f.length() == 0L) {
+                val token = DropboxAuth.accessToken(ctx)
+                val fileId = id.removePrefix(DropboxSource.SCHEME)
+                if (!DropboxApi.downloadThumbnail(token, fileId, f, MAX_IMAGE_BYTES)) {
+                    return null
+                }
+            }
+            return decodeFile(f.absolutePath, reqW, reqH)
+        }
         // Locally-pushed photos (the "AirDrop for Portal" drop) are absolute file paths
         // under filesDir/uploads — decode them straight off disk, honoring their EXIF
         // orientation (camera-roll photos store rotation in EXIF; the CDN images don't).

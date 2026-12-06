@@ -27,7 +27,7 @@ interface PhotoProvider {
 /** Registry of the supported photo providers; routes a link to the right one. */
 object PhotoSources {
 
-    private val providers: List<PhotoProvider> = listOf(GooglePhotosSource, ApplePhotosSource)
+    private val providers: List<PhotoProvider> = listOf(GooglePhotosSource, ApplePhotosSource, DropboxSource)
 
     /** True if any provider recognises [url] as one of its shared-album links. */
     fun matches(url: String?): Boolean = url != null && providers.any { it.matches(url) }
@@ -39,7 +39,7 @@ object PhotoSources {
     @Throws(Exception::class)
     fun fetch(url: String): Album {
         val p = providerFor(url)
-            ?: throw IOException("unsupported album link (not Google Photos or iCloud)")
+            ?: throw IOException("unsupported album link (not Google Photos, iCloud or Dropbox)")
         return p.fetch(url)
     }
 }
