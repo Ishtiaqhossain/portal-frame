@@ -12,6 +12,15 @@ plugins {
 // Release signing inputs, read from env vars (CI) or a local, git-ignored
 // keystore.properties (local release builds). Nothing secret is committed.
 // See RELEASING.md.
+// The Dropbox app key (not a secret: the login uses PKCE, with no app secret). Read from the
+// git-ignored local.properties (`dropbox.appKey=...`) or the DROPBOX_APP_KEY env var. Without a
+// key, the build has no Dropbox feature.
+val localProps = Properties().apply {
+    val f = rootProject.file("local.properties")
+    if (f.exists()) FileInputStream(f).use { load(it) }
+}
+val dropboxAppKey: String = System.getenv("DROPBOX_APP_KEY") ?: localProps.getProperty("dropbox.appKey", "")
+
 val keystoreProps = Properties().apply {
     val f = rootProject.file("keystore.properties")
     if (f.exists()) FileInputStream(f).use { load(it) }
@@ -29,6 +38,7 @@ android {
         targetSdk = 29
         versionCode = 14
         versionName = "1.2.0"
+        buildConfigField("String", "DROPBOX_APP_KEY", "\"$dropboxAppKey\"")
     }
 
     compileOptions {
@@ -38,6 +48,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     // Build the existing in-place layout (no file moves during the migration).
@@ -47,6 +58,10 @@ android {
         kotlin.setSrcDirs(listOf("src"))
         res.setSrcDirs(listOf("res"))
         assets.setSrcDirs(listOf("assets"))
+    }
+    sourceSets["test"].apply {
+        java.setSrcDirs(listOf("test"))
+        kotlin.setSrcDirs(listOf("test"))
     }
 
     signingConfigs {
@@ -119,4 +134,8 @@ dependencies {
     implementation(libs.compose.material.icons.core)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.exifinterface)
+
+    testImplementation(libs.junit)
+    // The real org.json; android.jar has only stubs, which throw in JVM unit tests.
+    testImplementation(libs.json)
 }

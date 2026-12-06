@@ -113,6 +113,33 @@ scanned the on-screen QR can add photos.
 > **Manage them:** the **Photos from phones** card on the setup screen shows how many you've added;
 > tap **Manage photos** to see them all in a grid and **delete** any (or **Remove all**).
 
+### Or — show a folder from your Dropbox
+Frame can play a **private** folder from your own Dropbox, with all of its subfolders. The folder
+does not have to be shared. Frame logs in with **read-only** access: it cannot change or delete
+your files.
+
+1. On the Portal's setup screen, find the **Dropbox** card and tap **Connect Dropbox**. It shows a
+   **QR code**.
+2. Scan the QR with a phone on the same Wi‑Fi. On the page that opens, tap **Log in to Dropbox**
+   and approve access.
+3. Dropbox shows a code. Copy it, paste it into the Frame page on your phone, and tap **Connect**.
+4. On the Portal, choose your photo folder in the folder picker and tap **Show photos from …**.
+
+How Frame plays a Dropbox folder:
+- It keeps a list of **all** photos in the folder and plays a different set each day, so each photo
+  shows **one time each day** at most. All photos show before any photo comes back.
+- **On This Day** finds matches from every year in the folder.
+- The date of each photo comes from its file name (for example `2024-07-12 14.33.21.jpg`), then
+  from a dated folder name (for example `2024-07 Lisbon`), then from the Dropbox file date.
+- Each photo downloads one time at screen size and stays in a cache for two days. With short times
+  per photo, this can be several hundred MB for each hour that the screensaver runs.
+
+> **For builders:** the Dropbox card shows only in a build that has a Dropbox app key. Create a
+> "Scoped access" app in the [Dropbox App Console](https://www.dropbox.com/developers/apps) with
+> the `files.metadata.read` and `files.content.read` permissions. Leave the redirect URIs empty.
+> Put the key in `local.properties` as `dropbox.appKey=…`, or set `DROPBOX_APP_KEY` in CI. The key
+> is not a secret (the login uses PKCE), but do not commit `local.properties`.
+
 ### Step 2 — Turn Frame on as the screensaver
 1. On the setup screen, tap **Use as screensaver**.
 2. In the list that opens, choose **Frame**.

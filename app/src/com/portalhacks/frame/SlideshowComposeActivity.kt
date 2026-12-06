@@ -92,6 +92,8 @@ class SlideshowComposeActivity : ComponentActivity() {
         // Build the slideshow's View hierarchy, then host it inside Compose.
         val root = FrameLayout(this)
         controller = SlideshowController(this, root, loader).apply {
+            // Record shown Dropbox photos, so each one shows only one time each day.
+            onShown = { id -> if (DropboxSource.isSlideId(id)) DropboxSeen.mark(this@SlideshowComposeActivity, id) }
             setOnDismiss {
                 // Tap dismisses the screensaver. The dream launched us in our own task
                 // (FLAG_ACTIVITY_NEW_TASK) on top of whatever app the user had open, so
@@ -171,7 +173,7 @@ class SlideshowComposeActivity : ComponentActivity() {
         // Photos pushed onto the frame over the LAN always play, alongside any albums.
         val local = LocalUploads.slides(this)
         val cached = currentAlbums.flatMap { AlbumCache.read(prefs, it) ?: emptyList() }
-        val initial = cached + local
+        val initial = DropboxSeen.filter(this, cached + local)
 
         if (currentAlbums.isEmpty() && local.isEmpty()) {
             // Nothing configured and nothing pushed: show the bundled samples.
@@ -222,7 +224,8 @@ class SlideshowComposeActivity : ComponentActivity() {
         if (!::controller.isInitialized) return
         val prefs = getSharedPreferences(ConfigReceiver.PREFS, MODE_PRIVATE)
         val local = LocalUploads.slides(this)
-        val merged = currentAlbums.flatMap { AlbumCache.read(prefs, it) ?: emptyList() } + local
+        val albums = currentAlbums.flatMap { AlbumCache.read(prefs, it) ?: emptyList() }
+        val merged = DropboxSeen.filter(this, albums + local)
         if (merged.isEmpty()) return
         currentIds = idsOf(merged)
         val newest = local.firstOrNull()?.id
@@ -275,8 +278,10 @@ class SlideshowComposeActivity : ComponentActivity() {
         if (currentAlbums != Albums.enabled(prefs)) {
             return // the playing album set changed while fetching
         }
-        val merged = currentAlbums.flatMap { AlbumCache.read(prefs, it) ?: emptyList() } +
-            LocalUploads.slides(this)
+        val merged = DropboxSeen.filter(
+            this,
+            currentAlbums.flatMap { AlbumCache.read(prefs, it) ?: emptyList() } + LocalUploads.slides(this),
+        )
         if (merged.isEmpty()) {
             if (showHint) controller.setStatusHint("Couldn't load photos — retrying later")
             return

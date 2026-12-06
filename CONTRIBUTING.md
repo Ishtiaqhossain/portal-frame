@@ -59,6 +59,12 @@ Then either launch the **Frame** app icon (setup/settings) or set it as the scre
   - `PhotosActivity` (Android Views) — camera QR scanner + manual link entry.
   - `PhotoProvider` / `PhotoSources` — provider abstraction + registry (route a link → `Album`).
   - `GooglePhotosSource`, `ApplePhotosSource` — the providers.
+  - **Dropbox** (optional, needs `dropbox.appKey`): `DropboxAuth` (OAuth 2 + PKCE, read-only
+    scopes), `DropboxLoginPage` (the `/dropbox` LAN page), `DropboxSource` (the provider, album
+    URL `dropbox:/path`), `DropboxLibrary` (the full photo index, the shuffled deck and today's
+    set; `DailyPlan` holds the pure rules) and `DropboxSeen` (photos shown today). Dropbox is the
+    one provider with its own Settings card, because it needs a login and a folder picker
+    instead of a link.
   - `ImageLoader` / `AlbumCache` — decoding/caching and the persisted photo cache. `ImageLoader`
     also decodes locally-pushed photos and honours their EXIF orientation.
   - **Add photos from a phone** ("AirDrop for Portal"): `DropServerService` runs a foreground

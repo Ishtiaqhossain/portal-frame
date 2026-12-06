@@ -77,7 +77,8 @@ class LocalDropServer(
         }
         server = s
         DropServerStatus.port = s.localPort
-        Log.i(TAG, "drop server listening — ${DropServerStatus.url(ctx) ?: "http://<device-ip>:${s.localPort}/"}")
+        // Log no URL: the full URL holds the drop token.
+        Log.i(TAG, "drop server listening on port ${s.localPort}")
         while (running.get()) {
             val sock = try {
                 s.accept()
@@ -153,8 +154,7 @@ class LocalDropServer(
                 method == "POST" && path == "/upload" ->
                     if (authed) handleUpload(input, headers, out)
                     else respond(out, 403, HTML, FORBIDDEN.toByteArray())
-                else ->
-                    respond(out, 404, "text/plain; charset=utf-8", "not found".toByteArray())
+                else -> handleOtherRoute(authed, "$method $path", input, headers, out)
             }
             out.flush()
         } catch (e: Exception) {
@@ -182,6 +182,40 @@ class LocalDropServer(
             }
         }
         return null
+    }
+
+    /**
+     * Routes other than the upload page: `GET /dropbox` (the Dropbox login page) and
+     * `POST /dropbox/code` (the code that Dropbox showed). Anything else is 404.
+     */
+    private fun handleOtherRoute(
+        authed: Boolean,
+        route: String,
+        input: BufferedInputStream,
+        headers: Map<String, String>,
+        out: OutputStream,
+    ) {
+        val known = route == "GET /dropbox" || route == "POST /dropbox/code"
+        when {
+            !known -> respond(out, 404, "text/plain; charset=utf-8", "not found".toByteArray())
+            !authed -> respond(out, 403, HTML, FORBIDDEN.toByteArray())
+            route == "GET /dropbox" -> respond(out, 200, HTML, DropboxLoginPage.page(ctx, token, null))
+            else -> handleDropboxCode(input, headers, out)
+        }
+    }
+
+    private fun handleDropboxCode(
+        input: BufferedInputStream,
+        headers: Map<String, String>,
+        out: OutputStream,
+    ) {
+        val length = headers["content-length"]?.toIntOrNull() ?: -1
+        if (length !in 1..DropboxLoginPage.MAX_FORM_BYTES) {
+            respond(out, 400, HTML, DropboxLoginPage.page(ctx, token, "Paste the code from Dropbox, then tap Connect."))
+            return
+        }
+        val body = readBody(input, length) ?: return
+        respond(out, 200, HTML, DropboxLoginPage.submit(ctx, token, body))
     }
 
     private fun handleUpload(input: BufferedInputStream, headers: Map<String, String>, out: OutputStream) {
