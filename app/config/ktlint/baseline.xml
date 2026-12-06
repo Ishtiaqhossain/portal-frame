@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <baseline version="1.0">
-    <file name="../../portal-frame/app/build.gradle.kts">
+    <file name="build.gradle.kts">
         <error line="18" column="18" source="standard:multiline-expression-wrapping" />
         <error line="24" column="21" source="standard:multiline-expression-wrapping" />
         <error line="28" column="1" source="standard:blank-line-before-declaration" />
