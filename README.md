@@ -60,6 +60,9 @@ on as the screensaver.
 ## ✨ Features
 
 - 🖼️ **Shared albums** — plays a **Google Photos or iCloud** shared album; new photos appear automatically.
+- 🗂️ **Dropbox folders** — plays a private folder from your own Dropbox, with all of its subfolders,
+  through a read-only login. Each photo shows one time each day, and over time all of them show.
+  Needs a build with a Dropbox app key (see [INSTALL.md](INSTALL.md#or--show-a-folder-from-your-dropbox)).
 - 📱 **Add photos from a phone** — scan Frame's on-screen QR with any phone on the same Wi‑Fi, pick
   photos from your camera roll in the browser, and they appear on the frame instantly and stay in the
   rotation. No app, no account, no cloud — the photos go straight from your phone to the Portal.
