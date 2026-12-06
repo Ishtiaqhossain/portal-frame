@@ -28,7 +28,7 @@ internal data class IndexEntry(val id: String, val timeMs: Long, val path: Strin
  * Each day takes the next photos from the deck, so every photo shows before any photo repeats.
  * See [DailyPlan] for the rules.
  */
-internal class DropboxLibrary private constructor(private val dir: File) {
+internal class DropboxLibrary internal constructor(private val dir: File) {
     private val index = DropboxIndex(dir)
 
     private val deckFile get() = File(dir, "deck.txt")
@@ -52,6 +52,9 @@ internal class DropboxLibrary private constructor(private val dir: File) {
      * Today's set. On a new day, it starts with the On This Day photos and the next photos from
      * the deck. On each call, it adds photos from the deck when fewer than 90 minutes of
      * unseen photos remain.
+     *
+     * [seen] holds slide IDs (`dropbox:id:…`), the same form as [DropboxSeen]. The index and the
+     * deck use Dropbox IDs (`id:…`), so this function changes the form before it compares.
      */
     @Synchronized
     @Suppress("LongParameterList")
@@ -64,6 +67,7 @@ internal class DropboxLibrary private constructor(private val dir: File) {
         pairs: Boolean,
         random: Random = Random.Default,
     ): Today {
+        val seenIds = seen.mapTo(HashSet()) { it.removePrefix(DropboxSource.SCHEME) }
         val ids = index.allIds()
         val deck = loadDeck()
         DailyPlan.reconcile(deck, ids, random)
@@ -82,7 +86,7 @@ internal class DropboxLibrary private constructor(private val dir: File) {
             previous = stored?.optJSONArray("previous")?.let(::strings).orEmpty()
             stored?.optJSONArray("set")?.let(::strings)?.filterTo(set) { it in ids }
         }
-        val unseen = set.count { it !in seen }
+        val unseen = set.count { it !in seenIds }
         val more = DailyPlan.topUp(unseen, delayMs, pairs)
         if (more > 0) set.addAll(DailyPlan.take(deck, more, set, random))
 
