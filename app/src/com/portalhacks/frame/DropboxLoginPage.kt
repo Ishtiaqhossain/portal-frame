@@ -26,7 +26,9 @@ internal object DropboxLoginPage {
             when {
                 !DropboxAuth.isConfigured() ->
                     "<p>This build of Frame has no Dropbox app key, so Dropbox is not available.</p>"
-                DropboxAuth.isConnected(ctx) && message == null ->
+                // Show no login form while an account is connected. Otherwise a LAN client
+                // with the drop token could replace the account. Disconnect on the frame first.
+                DropboxAuth.isConnected(ctx) ->
                     "<p>Frame is connected to Dropbox as <b>${esc(DropboxAuth.accountName(ctx).orEmpty())}</b>.</p>" +
                         "<p>On the frame, open <b>Settings</b> and choose a folder.</p>"
                 else -> form(ctx, token, message)
@@ -40,6 +42,7 @@ internal object DropboxLoginPage {
         token: String,
         form: ByteArray,
     ): ByteArray {
+        if (DropboxAuth.isConnected(ctx)) return page(ctx, token, null)
         val code = field(String(form, Charsets.UTF_8), "code")?.trim().orEmpty()
         if (code.isEmpty()) return page(ctx, token, "Paste the code from Dropbox, then tap Connect.")
         return try {

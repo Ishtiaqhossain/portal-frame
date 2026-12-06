@@ -27,9 +27,10 @@ class ConfigReceiver : BroadcastReceiver() {
         val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
         // This receiver is exported (so albums can be managed over ADB), which means any
-        // installed app could broadcast to it. `url` adds a recognised shared-album link
-        // (empty clears ALL albums); `remove_url` removes one. Unrecognised links are
-        // ignored so a hostile broadcast can't point the frame at an arbitrary URL.
+        // installed app could broadcast to it. `url` adds a recognised public shared-album
+        // link (empty clears ALL albums); `remove_url` removes one. Other links are ignored,
+        // so a hostile broadcast can't point the frame at an arbitrary URL. A `dropbox:`
+        // folder is also ignored: it would put the user's private files on the screen.
         if (intent.hasExtra("url")) {
             val url = intent.getStringExtra("url")?.trim() ?: ""
             when {
@@ -186,7 +187,7 @@ class ConfigReceiver : BroadcastReceiver() {
         fun clockFaceName(id: String?): String =
             CLOCK_FACES.firstOrNull { it.first == id }?.second ?: CLOCK_FACES.first().second
 
-        /** True for a recognised shared-album HTTPS link (Google Photos or iCloud). */
-        fun isAlbumUrl(s: String?): Boolean = PhotoSources.matches(s)
+        /** True for a recognised shared-album HTTPS link (Google Photos or iCloud). Not Dropbox. */
+        fun isAlbumUrl(s: String?): Boolean = PhotoSources.isPublicLink(s)
     }
 }
