@@ -210,7 +210,9 @@ The setup screen has two sides: **Set up** (screensaver, albums, add photos from
   Wi‑Fi** (and the network allows devices to talk to each other — some guest/public networks block
   this). Re-scan the QR from **Add photos from a phone** each session, and add photos in the browser
   page it opens (don't bookmark it — the link is single-use and only valid while that QR is shown).
-- **Videos are skipped.** Frame shows photos only; videos in the album are ignored.
+- **Videos in Google Photos albums.** Videos auto-play muted by default and fall back to their still
+  poster if offline. You can toggle video playback off under **Customize → Playback → Play album
+  videos (muted)** (videos in iCloud albums remain skipped).
 - **Only sample photos show.** That means no album is set (or it couldn't be reached) — open Frame
   and add your album again.
 

@@ -14,10 +14,13 @@ project — but reports are appreciated and will be looked at.
 ## Trust model & hardening
 
 - **Network.** The app only talks to the photo providers' hosts (Google Photos / iCloud and their
-  image CDNs), always over **HTTPS**. Cleartext traffic is disabled via
+  image/video CDNs), always over **HTTPS**. Cleartext traffic is disabled via
   `res/xml/network_security_config.xml`, and the album fetch (`PhotoSources` → `GooglePhotosSource`
-  / `ApplePhotosSource`) and image download (`ImageLoader`) both refuse non-HTTPS URLs and cap
-  response sizes to avoid memory/disk exhaustion from a hostile or oversized response.
+  / `ApplePhotosSource`), image download (`ImageLoader`), and Google Photos video stream probe
+  (`VideoStreamResolver.resolve`) all refuse non-HTTPS URLs. Video probes also enforce a Google CDN
+  host allowlist (`*.googleusercontent.com`, `*.googlevideo.com`) on the request and the initial
+  redirect hop (any subsequent redirects followed by `MediaPlayer` remain HTTPS-only via network
+  security config), and image/album downloads cap response sizes to avoid memory/disk exhaustion.
 
 - **Public shared albums only.** Providers read **public, link-shared** albums via their public
   share endpoints — Google Photos by scraping the share page (the Library API was deprecated

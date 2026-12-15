@@ -417,7 +417,7 @@ class ImageLoader(context: Context) {
             return Rect(cx, cy, cx + cw, cy + ch)
         }
 
-        private fun fitCenterRect(sw: Int, sh: Int, dw: Int, dh: Int): RectF {
+        internal fun fitCenterRect(sw: Int, sh: Int, dw: Int, dh: Int): RectF {
             val scale = min(dw / sw.toFloat(), dh / sh.toFloat())
             val w = sw * scale
             val h = sh * scale

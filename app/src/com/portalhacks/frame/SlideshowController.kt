@@ -67,6 +67,7 @@ class SlideshowController(
 ) {
 
     private val back: ImageView
+    private val videoPlayer: VideoSlidePlayer
     private val front: ImageView
     private val status: TextView
     private val info: TextView
@@ -118,6 +119,7 @@ class SlideshowController(
     private val enhance: Boolean // on-device auto-levels + vibrance
     private val zoomFill: Boolean // single photos: crop to fill (vs whole photo + blurred fill).
                                   // Pairs always fill their half regardless.
+    private val playVideos: Boolean // auto-play album videos muted
 
     // Ken Burns animation state.
     private val rnd = Random()
@@ -179,6 +181,7 @@ class SlideshowController(
         ambientColor = prefs.getBoolean(ConfigReceiver.KEY_AMBIENT, ConfigReceiver.DEFAULT_AMBIENT)
         enhance = prefs.getBoolean(ConfigReceiver.KEY_ENHANCE, ConfigReceiver.DEFAULT_ENHANCE)
         zoomFill = prefs.getBoolean(ConfigReceiver.KEY_ZOOM_FILL, ConfigReceiver.DEFAULT_ZOOM_FILL)
+        playVideos = prefs.getBoolean(ConfigReceiver.KEY_VIDEOS, ConfigReceiver.DEFAULT_VIDEOS)
         clockDx = prefs.getFloat(ConfigReceiver.KEY_CLOCK_DX, ConfigReceiver.DEFAULT_CLOCK_DX)
         clockDy = prefs.getFloat(ConfigReceiver.KEY_CLOCK_DY, ConfigReceiver.DEFAULT_CLOCK_DY)
         clockScale = prefs.getFloat(ConfigReceiver.KEY_CLOCK_SCALE, ConfigReceiver.DEFAULT_CLOCK_SCALE)
@@ -191,6 +194,7 @@ class SlideshowController(
 
         root.setBackgroundColor(Color.BLACK)
         back = newImageView()
+        videoPlayer = VideoSlidePlayer(context, handler)
         front = newImageView()
         front.alpha = 0f
 
@@ -453,6 +457,7 @@ class SlideshowController(
         }
 
         root.addView(back)
+        root.addView(videoPlayer.container)
         root.addView(front)
         root.addView(ambientGlow)
         root.addView(nightTint)
@@ -948,6 +953,8 @@ class SlideshowController(
 
     fun stop() {
         running = false
+        animGen++
+        videoPlayer.stop()
         handler.removeCallbacks(autoTick)
         handler.removeCallbacks(clockTick)
         handler.removeCallbacks(secondsTick)
@@ -959,6 +966,12 @@ class SlideshowController(
             it.cancel()
             kbAnim = null
         }
+    }
+
+    /** Release long-lived resources (video executor) when the host Activity is destroyed. */
+    fun shutdown() {
+        stop()
+        videoPlayer.shutdown()
     }
 
     /**
@@ -978,7 +991,9 @@ class SlideshowController(
         reqW = w
         reqH = h
         screenPortrait = reqH > reqW
-        if (running && items.isNotEmpty() && index in items.indices) {
+        videoPlayer.updateScreenSize(w, h)
+        val canRedraw = running && !videoPlayer.isActive
+        if (canRedraw && index in items.indices) {
             showImmediate(index) // rebuild the current frame for the new orientation
         }
     }
@@ -991,6 +1006,7 @@ class SlideshowController(
      */
     fun blank() {
         animGen++
+        videoPlayer.stop()
         kbAnim?.let {
             it.cancel()
             kbAnim = null
@@ -1050,7 +1066,7 @@ class SlideshowController(
         if (newItems == null || newItems.isEmpty()) {
             return
         }
-        items = ArrayList(newItems)
+        items = ArrayList(filterVideos(newItems))
         if (shuffle) {
             smartShuffle(items)
         }
@@ -1088,7 +1104,7 @@ class SlideshowController(
         if (newItems.isNullOrEmpty()) {
             return
         }
-        items = ArrayList(newItems)
+        items = ArrayList(filterVideos(newItems))
         if (shuffle) {
             smartShuffle(items)
         }
@@ -1137,38 +1153,56 @@ class SlideshowController(
         }
     }
 
-    private fun scheduleAuto() {
+    private fun filterVideos(source: List<Slide>): List<Slide> =
+        if (playVideos) source else source.filter { !it.isVideo }.ifEmpty { source }
+
+    private fun scheduleAuto(retrySingle: Boolean = false) {
         handler.removeCallbacks(autoTick)
-        if (running && items.size > 1) {
+        if (!running) {
+            return
+        }
+        if (items.size > 1) {
             handler.postDelayed(autoTick, intervalMs)
+        } else if (retrySingle && items.size == 1) {
+            handler.postDelayed(autoTick, max(intervalMs, SINGLE_RETRY_MS))
         }
     }
 
-    private val autoTick = Runnable {
-        if (running && items.isNotEmpty()) {
-            val step = if (curIsPair) 2 else 1
-            val next: Int
+    private val autoTick = Runnable { advanceAuto() }
+
+    private fun advanceAuto() {
+        if (!running || items.isEmpty()) {
+            return
+        }
+        val step = if (curIsPair) 2 else 1
+        val next =
             if (index + step >= items.size) {
-                // Wrapped a full loop: reshuffle so the next loop differs and
-                // doesn't open with a photo we just showed.
                 if (shuffle && items.size > 2) {
                     smartShuffle(items)
                 }
-                next = 0
+                0
             } else {
-                next = index + step
+                index + step
             }
-            transitionTo(next, autoFadeMs)
-        }
+        transitionTo(next, autoFadeMs)
     }
 
     /** Show item i directly (no crossfade) — used for the first frame. */
-    private fun showImmediate(i: Int) {
+    private fun showImmediate(
+        i: Int,
+        skipVideo: Boolean = false,
+    ) {
+        handler.removeCallbacks(autoTick)
         val gen = ++animGen
+        if (!skipVideo && playVideos && items[i].isVideo) {
+            playVideoItem(i, gen, VIDEO_IMMEDIATE_FADE_MS, immediate = true)
+            return
+        }
+        videoPlayer.stop()
         val j = pairWith(i)
         val isPair = j >= 0
         val cb = ImageLoader.Callback { b ->
-            if (gen != animGen) {
+            if (gen != animGen || !running) {
                 return@Callback
             }
             if (b != null) {
@@ -1190,9 +1224,11 @@ class SlideshowController(
                 updateAmbient(b)
                 enhanceFilter = if (enhance) makeEnhance(b) else null
                 back.colorFilter = enhanceFilter
+            } else if (back.drawable == null) {
+                status.text = "Couldn't load media — retrying…"
             }
             prefetchNext(nextStart(i, isPair))
-            scheduleAuto()
+            scheduleAuto(retrySingle = b == null || skipVideo)
         }
         if (isPair) {
             loader.loadPair(items[i].id, items[j].id, reqW, reqH, screenPortrait, cb)
@@ -1202,57 +1238,27 @@ class SlideshowController(
     }
 
     /** Crossfade to start item [next]; loads async, safe to call mid-fade. */
-    private fun transitionTo(next: Int, fadeMs: Long) {
+    private fun transitionTo(
+        next: Int,
+        fadeMs: Long,
+        skipVideo: Boolean = false,
+    ) {
         if (items.isEmpty()) {
             return
         }
         handler.removeCallbacks(autoTick)
         val gen = ++animGen
+        if (!skipVideo && playVideos && items[next].isVideo) {
+            playVideoItem(next, gen, fadeMs, immediate = false)
+            return
+        }
         val j = pairWith(next)
         val isPair = j >= 0
         val cb = ImageLoader.Callback { bmp ->
-            if (gen != animGen) {
+            if (gen != animGen || !running) {
                 return@Callback // superseded by a newer request
             }
-            if (bmp == null) {
-                index = next
-                curIsPair = isPair
-                scheduleAuto()
-                return@Callback
-            }
-            front.animate().cancel()
-            front.setImageBitmap(bmp)
-            front.alpha = 0f
-            index = next
-            curIsPair = isPair
-            status.text = ""
-            info.text = captionOf(next)
-            noteShown(next)
-            if (isPair) {
-                noteShown(j)
-            }
-            hideShimmer()
-            // Incoming image shows the path's START transform during the fade; when it
-            // settles onto `back` we hand off at the same transform and animate to the end.
-            kbPath = newKenBurnsPath(bmp)
-            applyKenBurnsStart(front, kbPath)
-            enhanceFilter = if (enhance) makeEnhance(bmp) else null
-            front.colorFilter = enhanceFilter
-            front.animate().alpha(1f).setDuration(fadeMs).withEndAction {
-                if (gen != animGen) {
-                    return@withEndAction
-                }
-                back.setImageBitmap(bmp)
-                applyKenBurnsStart(back, kbPath)
-                back.colorFilter = enhanceFilter
-                front.alpha = 0f
-                applyKenBurnsStart(front, null) // reset incoming view for reuse
-                front.colorFilter = null
-                startKenBurnsOnBack(gen)
-                updateAmbient(bmp)
-                prefetchNext(nextStart(next, isPair))
-                scheduleAuto()
-            }
+            applyCrossfade(next, j, isPair, bmp, fadeMs, gen, skipVideo)
         }
         if (isPair) {
             loader.loadPair(items[next].id, items[j].id, reqW, reqH, screenPortrait, cb)
@@ -1261,22 +1267,123 @@ class SlideshowController(
         }
     }
 
+    private fun applyCrossfade(
+        next: Int,
+        j: Int,
+        isPair: Boolean,
+        bmp: Bitmap?,
+        fadeMs: Long,
+        gen: Long,
+        skipVideo: Boolean,
+    ) {
+        if (bmp == null) {
+            videoPlayer.stop()
+            index = next
+            curIsPair = isPair
+            if (back.drawable == null) {
+                status.text = "Couldn't load media — retrying…"
+            }
+            scheduleAuto(retrySingle = true)
+            return
+        }
+        front.animate().cancel()
+        front.setImageBitmap(bmp)
+        front.alpha = 0f
+        index = next
+        curIsPair = isPair
+        status.text = ""
+        info.text = captionOf(next)
+        noteShown(next)
+        if (isPair) {
+            noteShown(j)
+        }
+        hideShimmer()
+        kbPath = newKenBurnsPath(bmp)
+        applyKenBurnsStart(front, kbPath)
+        enhanceFilter = if (enhance) makeEnhance(bmp) else null
+        front.colorFilter = enhanceFilter
+        front.animate().alpha(1f).setDuration(fadeMs).withEndAction {
+            if (gen != animGen || !running) {
+                return@withEndAction
+            }
+            back.setImageBitmap(bmp)
+            applyKenBurnsStart(back, kbPath)
+            back.colorFilter = enhanceFilter
+            videoPlayer.stop()
+            front.alpha = 0f
+            applyKenBurnsStart(front, null)
+            front.colorFilter = null
+            startKenBurnsOnBack(gen)
+            updateAmbient(bmp)
+            prefetchNext(nextStart(next, isPair))
+            scheduleAuto(retrySingle = skipVideo)
+        }
+    }
+
+    private fun playVideoItem(
+        i: Int,
+        gen: Long,
+        fadeMs: Long,
+        immediate: Boolean,
+    ) {
+        val slide = items[i]
+        val url = slide.videoUrl ?: return
+        kbAnim?.let {
+            it.cancel()
+            kbAnim = null
+        }
+        front.animate().cancel()
+        front.alpha = 0f
+        index = i
+        curIsPair = false
+        status.text = ""
+        info.text = captionOf(i)
+        noteShown(i)
+        loader.prefetch(slide.id, reqW, reqH, zoomFill)
+        videoPlayer.play(
+            videoUrl = url,
+            reqW = reqW,
+            reqH = reqH,
+            fadeMs = fadeMs,
+            loopSingle = items.size <= 1,
+            callbacks =
+                object : VideoSlidePlayer.Callbacks {
+                    override fun onStarted() {
+                        if (gen != animGen || !running) return
+                        hideShimmer()
+                        ambientGlow.animate().alpha(0f).setDuration(300)
+                        prefetchNext(nextStart(i, false))
+                    }
+
+                    override fun onCompleted() {
+                        if (gen != animGen || !running) return
+                        advanceAuto()
+                    }
+
+                    override fun onFailed() {
+                        if (gen != animGen || !running) return
+                        if (immediate) showImmediate(i, skipVideo = true) else transitionTo(i, fadeMs, skipVideo = true)
+                    }
+                },
+        )
+    }
+
     /**
      * Index this slide pairs with, or -1 if it doesn't pair. We pair two consecutive photos whose
      * orientation is OPPOSITE the screen's, so together they fill it: portrait photos side-by-side
-     * on a landscape screen, landscape photos stacked top/bottom on a vertical screen. A photo that
-     * matches the screen orientation already fills it, so it's shown alone (full-screen).
+     * on a landscape screen, landscape photos stacked top/bottom on a vertical screen. Videos and
+     * photos matching the screen orientation are always shown alone.
      */
     private fun pairWith(start: Int): Int {
         if (!pairs || items.size < 2 || start < 0 || start >= items.size) {
             return -1
         }
-        if (items[start].portrait == screenPortrait) {
-            return -1 // already fills the screen on its own
+        if (items[start].isVideo || items[start].portrait == screenPortrait) {
+            return -1 // videos and same-orientation photos stay solo
         }
         val j = start + 1
-        if (j >= items.size || items[j].portrait == screenPortrait) {
-            return -1 // next can't pair (fills screen alone, or loop wrap)
+        if (j >= items.size || items[j].isVideo || items[j].portrait == screenPortrait) {
+            return -1 // next can't pair (video, fills screen alone, or loop wrap)
         }
         return j
     }
@@ -1288,7 +1395,7 @@ class SlideshowController(
     }
 
     private fun prefetchNext(startIndex: Int) {
-        if (items.size > 1 && startIndex >= 0 && startIndex < items.size) {
+        if (items.size > 1 && startIndex in items.indices && !items[startIndex].isVideo) {
             loader.prefetch(items[startIndex].id, reqW, reqH, zoomFill)
         }
     }
@@ -1544,7 +1651,7 @@ class SlideshowController(
             } else {
                 "$yearsAgo years ago today ✨"
             }
-            memories.add(Slide(s.id, badge, s.timeMs, s.portrait))
+            memories.add(Slide(s.id, badge, s.timeMs, s.portrait, s.videoUrl))
             it.remove()
         }
         if (memories.isEmpty()) {
@@ -1876,6 +1983,8 @@ class SlideshowController(
         private const val LONG_PRESS_MS = 700L // hold to open Photos setup
         private const val WEATHER_INTERVAL_MS = 30 * 60 * 1000L // refresh weather
         private const val FORTUNE_INTERVAL_MS = 60 * 60 * 1000L // a fresh wisdom line each hour
+        private const val VIDEO_IMMEDIATE_FADE_MS = 300L
+        private const val SINGLE_RETRY_MS = 30_000L
 
         /**
          * Warm-overlay strength by time of day (Ambient-EQ-lite): none in daylight,

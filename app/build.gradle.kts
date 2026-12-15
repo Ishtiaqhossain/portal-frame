@@ -48,6 +48,14 @@ android {
         res.setSrcDirs(listOf("res"))
         assets.setSrcDirs(listOf("assets"))
     }
+    sourceSets["test"].apply {
+        java.setSrcDirs(listOf("test"))
+        kotlin.setSrcDirs(listOf("test"))
+    }
+
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+    }
 
     signingConfigs {
         create("release") {
@@ -119,4 +127,7 @@ dependencies {
     implementation(libs.compose.material.icons.core)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.exifinterface)
+
+    testImplementation(libs.junit)
+    testImplementation(libs.org.json)
 }

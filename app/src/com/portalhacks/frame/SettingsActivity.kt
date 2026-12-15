@@ -265,6 +265,13 @@ class SettingsActivity : ComponentActivity() {
                             "over a blurred fill. Paired photos always fill.",
                     ) { tick++ }
                     Divider()
+                    ToggleRow(
+                        "Play album videos (muted)",
+                        ConfigReceiver.KEY_VIDEOS,
+                        ConfigReceiver.DEFAULT_VIDEOS,
+                        subtitle = "Auto-play videos from Google Photos shared albums without sound.",
+                    ) { tick++ }
+                    Divider()
                     ToggleRow("Photo captions", ConfigReceiver.KEY_CAPTIONS, true) { tick++ }
                 }
                 Divider()
@@ -454,33 +461,7 @@ class SettingsActivity : ComponentActivity() {
 
         LaunchedEffect(url) {
             AlbumCache.title(prefs, url)?.let { title = it }
-            val firstId = AlbumCache.firstId(prefs, url)
-            val zoomFill = prefs.getBoolean(ConfigReceiver.KEY_ZOOM_FILL, ConfigReceiver.DEFAULT_ZOOM_FILL)
-            if (firstId != null) {
-                loader.load(firstId, PREVIEW_W, PREVIEW_H, zoomFill, onBitmap)
-            } else {
-                // Not fetched yet (just added) — fetch once, persist, then show.
-                loader.executor().execute {
-                    try {
-                        val a = PhotoSources.fetch(url)
-                        if (a.slides.isEmpty()) {
-                            runOnUiThread { failed = true }
-                            return@execute
-                        }
-                        AlbumCache.write(prefs, url, a.slides, a.title)
-                        val id = a.slides[0].id
-                        runOnUiThread {
-                            if (Albums.list(prefs).contains(url)) {
-                                title = a.title
-                                loader.load(id, PREVIEW_W, PREVIEW_H, zoomFill, onBitmap)
-                            }
-                        }
-                    } catch (e: Exception) {
-                        android.util.Log.w("PortalFrame", "album preview fetch failed: $url", e)
-                        runOnUiThread { failed = true }
-                    }
-                }
-            }
+            loadAlbumPreview(url, onTitle = { title = it }, onBitmap = onBitmap, onFailed = { failed = true })
         }
 
         var on by remember(url) { mutableStateOf(Albums.isEnabled(prefs, url)) }
@@ -545,6 +526,42 @@ class SettingsActivity : ComponentActivity() {
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                     )
                 }
+            }
+        }
+    }
+
+    /** Load cached album preview or fetch once if newly added (reusing AlbumCache.firstPreviewId). */
+    private fun loadAlbumPreview(
+        url: String,
+        onTitle: (String) -> Unit,
+        onBitmap: ImageLoader.Callback,
+        onFailed: () -> Unit,
+    ) {
+        val zoomFill = prefs.getBoolean(ConfigReceiver.KEY_ZOOM_FILL, ConfigReceiver.DEFAULT_ZOOM_FILL)
+        val firstId = AlbumCache.firstId(prefs, url)
+        if (firstId != null) {
+            loader.load(firstId, PREVIEW_W, PREVIEW_H, zoomFill, onBitmap)
+            return
+        }
+        loader.executor().execute {
+            try {
+                val a = PhotoSources.fetch(url)
+                val id = AlbumCache.firstPreviewId(a.slides)
+                if (a.slides.isNotEmpty()) {
+                    AlbumCache.write(prefs, url, a.slides, a.title)
+                }
+                runOnUiThread {
+                    if (isDestroyed || isFinishing) return@runOnUiThread
+                    if (id == null || !Albums.list(prefs).contains(url)) {
+                        onFailed()
+                    } else {
+                        onTitle(a.title)
+                        loader.load(id, PREVIEW_W, PREVIEW_H, zoomFill, onBitmap)
+                    }
+                }
+            } catch (e: Exception) {
+                android.util.Log.w("PortalFrame", "album preview fetch failed: $url", e)
+                runOnUiThread { if (!isDestroyed && !isFinishing) onFailed() }
             }
         }
     }

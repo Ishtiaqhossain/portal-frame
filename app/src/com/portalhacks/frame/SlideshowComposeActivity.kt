@@ -214,6 +214,13 @@ class SlideshowComposeActivity : ComponentActivity() {
         controller.stop()
     }
 
+    override fun onDestroy() {
+        super.onDestroy()
+        if (::controller.isInitialized) {
+            controller.shutdown()
+        }
+    }
+
     /**
      * A phone just pushed photo(s) over the LAN — fold them into the slideshow and jump
      * straight to the newest one (the in-room "tada"), instead of waiting for the rotation.
@@ -287,7 +294,7 @@ class SlideshowComposeActivity : ComponentActivity() {
             // Preserve whatever photo is showing (e.g. a just-pushed upload) across the
             // rebuild instead of snapping back to index 0 when an album fetch changes the set.
             val cur = controller.currentId()
-            if (cur != null && ids.contains(cur)) {
+            if (cur != null && merged.any { it.id == cur }) {
                 controller.setItemsShowing(merged, cur, instant = true)
             } else {
                 controller.setItems(merged)
@@ -306,7 +313,7 @@ class SlideshowComposeActivity : ComponentActivity() {
         private fun idsOf(slides: List<Slide>): List<String> {
             val ids = ArrayList<String>(slides.size)
             for (s in slides) {
-                ids.add(s.id)
+                ids.add("${s.id}|${s.videoUrl.orEmpty()}")
             }
             return ids
         }
