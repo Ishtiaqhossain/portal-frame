@@ -17,6 +17,7 @@ import android.graphics.Shader
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.text.Spannable
@@ -1614,8 +1615,14 @@ class SlideshowController(
             val sb = SpannableStringBuilder("$date   ")
             val s = sb.length
             sb.append(" ")
+            val spanAlign =
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    ImageSpan.ALIGN_CENTER
+                } else {
+                    ImageSpan.ALIGN_BOTTOM
+                }
             sb.setSpan(
-                ImageSpan(moonDrawable, ImageSpan.ALIGN_CENTER),
+                ImageSpan(moonDrawable, spanAlign),
                 s, s + 1, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE,
             )
             sb.append("  ").append(w.temp.toString()).append("°")

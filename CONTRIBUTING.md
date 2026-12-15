@@ -55,6 +55,7 @@ Then either launch the **Frame** app icon (setup/settings) or set it as the scre
 - `app/src/com/portalhacks/frame/` — sources (all Kotlin).
   - `SlideshowComposeActivity` / `SlideshowController` — the full-screen slideshow.
   - `FrameDreamService` — the screensaver trampoline that launches the slideshow.
+  - `HomeLauncher` / `ReturnOverlay` — opt-in Home launcher alias helper and floating Back overlay for nav-bar-less frames.
   - `SettingsActivity` (Compose) — the home-screen setup/settings UI.
   - `PhotosActivity` (Android Views) — camera QR scanner + manual link entry.
   - `PhotoProvider` / `PhotoSources` — provider abstraction + registry (route a link → `Album`).

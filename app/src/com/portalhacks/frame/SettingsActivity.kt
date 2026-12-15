@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.SharedPreferences
+import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
@@ -96,6 +97,7 @@ class SettingsActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        ReturnOverlay.hide()
         resumeTick.intValue++
         // Re-assert Frame (and restart the guard if it was killed) when opted in.
         ScreensaverGuardService.startIfEnabled(this)
@@ -140,10 +142,34 @@ class SettingsActivity : ComponentActivity() {
         }
     }
 
-    private fun openScreensaver() {
+    private fun openSystemScreen(
+        showReturnOverlay: Boolean,
+        vararg actions: String,
+    ) {
+        if (showReturnOverlay) {
+            ReturnOverlay.show(this)
+        }
+        for (action in actions) {
+            try {
+                startActivity(Intent(action))
+                return
+            } catch (_: Exception) {
+                continue
+            }
+        }
+        if (showReturnOverlay) {
+            ReturnOverlay.hide()
+        }
+    }
+
+    private fun openScreensaver() = openSystemScreen(false, Settings.ACTION_DREAM_SETTINGS)
+
+    private fun openOverlayPermissionSettings() {
+        val intent = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
         try {
-            startActivity(Intent(Settings.ACTION_DREAM_SETTINGS))
+            startActivity(intent)
         } catch (_: Exception) {
+            openSystemScreen(false, Settings.ACTION_SETTINGS)
         }
     }
 
@@ -165,14 +191,6 @@ class SettingsActivity : ComponentActivity() {
         startActivity(Intent(this, PhotosActivity::class.java).putExtra("goto", goto))
     }
 
-    private fun isOurScreensaver(): Boolean = try {
-        val enabled = Settings.Secure.getInt(contentResolver, "screensaver_enabled", 0) == 1
-        val comp = Settings.Secure.getString(contentResolver, "screensaver_components")
-        enabled && comp != null && comp.contains(packageName)
-    } catch (_: Exception) {
-        false
-    }
-
     // ----------------------------------------------------------------- UI
 
     @Composable
@@ -186,34 +204,15 @@ class SettingsActivity : ComponentActivity() {
         val albums = Albums.list(prefs)
         val hasAlbum = albums.isNotEmpty()
 
+        val homeEnabled = HomeLauncher.isEnabled(ctx)
+        val homeActive = homeEnabled && HomeLauncher.isDefaultHome(ctx)
+
         // Card groups, so the layout can be one or two columns by available width.
         val sourceCards: @Composable () -> Unit = {
-            Card("Screensaver") {
-                val active = isOurScreensaver()
-                val protectedMode = Screensaver.canWrite(ctx)
-                Body(
-                    when {
-                        active && protectedMode ->
-                            "✓ Frame is your screensaver — and Frame keeps it that way, even after a rotation."
-                        active ->
-                            "✓ Frame is your screensaver. Your photos appear when the Portal is idle."
-                        else ->
-                            "Tap below so your photos show when the Portal is idle."
-                    },
-                )
-                Spacer(Modifier.height(12.dp))
-                if (active) PrimaryBtn("Change screensaver") { openScreensaver() }
-                else PrimaryBtn("Use as screensaver") { enableScreensaver(); tick++ }
-                if (Screensaver.immortalInstalled(ctx)) {
-                    Spacer(Modifier.height(12.dp))
-                    Text(
-                        "Using the Immortal launcher? It runs its own screensaver. In " +
-                            "Immortal → Settings → Screensaver, turn Immortal's screensaver OFF so " +
-                            "Frame can take the slot. (Frame still needs its one-time ADB " +
-                            "screensaver permission — see the setup guide.)",
-                        color = PortalColors.TextBody, fontSize = 15.sp,
-                    )
-                }
+            if (homeActive) {
+                HomeFrameCard(ctx)
+            } else {
+                ScreensaverCard(ctx) { tick++ }
             }
             Card(if (hasAlbum) "Albums" else "No albums yet") {
                 if (hasAlbum) {
@@ -318,7 +317,7 @@ class SettingsActivity : ComponentActivity() {
                 }
                 Divider()
                 CollapsibleRow(
-                    "Extras", "Memories, sticky notes",
+                    "Extras", "Memories, sticky notes, Home screen",
                     openGroup == "Extras", { openGroup = if (openGroup == "Extras") null else "Extras" },
                 ) {
                     ToggleRow("On This Day memories", ConfigReceiver.KEY_ON_THIS_DAY, true) { tick++ }
@@ -327,6 +326,8 @@ class SettingsActivity : ComponentActivity() {
                         "Sticky notes & fortunes", ConfigReceiver.KEY_NOTES, ConfigReceiver.DEFAULT_NOTES,
                         subtitle = "Show a post-it note on the frame, or a fetched wisdom line when no note is set.",
                     ) { tick++ }
+                    Divider()
+                    HomeLauncherRow(ctx, homeEnabled) { tick++ }
                 }
             }
         }
@@ -682,11 +683,111 @@ class SettingsActivity : ComponentActivity() {
     )
 
     @Composable
+    private fun ScreensaverCard(
+        ctx: Context,
+        onChanged: () -> Unit,
+    ) {
+        Card("Screensaver") {
+            val active = Screensaver.isOurs(ctx)
+            val protectedMode = Screensaver.canWrite(ctx)
+            Body(
+                when {
+                    active && protectedMode ->
+                        "✓ Frame is your screensaver — and Frame keeps it that way, even after a rotation."
+                    active ->
+                        "✓ Frame is your screensaver. Your photos appear when the Portal is idle."
+                    else ->
+                        "Tap below so your photos show when the Portal is idle."
+                },
+            )
+            Spacer(Modifier.height(12.dp))
+            if (active) {
+                PrimaryBtn("Change screensaver") { openScreensaver() }
+            } else {
+                PrimaryBtn("Use as screensaver") {
+                    enableScreensaver()
+                    onChanged()
+                }
+            }
+            if (Screensaver.immortalInstalled(ctx)) {
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    "Using the Immortal launcher? It runs its own screensaver. In " +
+                        "Immortal → Settings → Screensaver, turn Immortal's screensaver OFF so " +
+                        "Frame can take the slot. (Frame still needs its one-time ADB " +
+                        "screensaver permission — see the setup guide.)",
+                    color = PortalColors.TextBody,
+                    fontSize = 15.sp,
+                )
+            }
+        }
+    }
+
+    @Composable
+    private fun HomeFrameCard(ctx: Context) {
+        Card("Frame & Wi-Fi") {
+            Body(
+                "Frame is your Home screen and boots straight into the slideshow. " +
+                    "Long-press photos anytime to come back here.",
+            )
+            Spacer(Modifier.height(12.dp))
+            PrimaryBtn("Back to slideshow") { finish() }
+            Spacer(Modifier.height(10.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                SecondaryBtn("Wi-Fi settings", Modifier.weight(1f)) {
+                    openSystemScreen(true, Settings.ACTION_WIFI_SETTINGS, Settings.ACTION_SETTINGS)
+                }
+                SecondaryBtn("Android settings", Modifier.weight(1f)) {
+                    openSystemScreen(true, Settings.ACTION_SETTINGS)
+                }
+            }
+            if (!Settings.canDrawOverlays(ctx)) {
+                Spacer(Modifier.height(10.dp))
+                Body("Allow Display over other apps to show a floating Back button inside Android settings.")
+                Spacer(Modifier.height(8.dp))
+                SecondaryBtn("Allow Back button overlay", Modifier.fillMaxWidth()) {
+                    openOverlayPermissionSettings()
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun HomeLauncherRow(
+        ctx: Context,
+        enabled: Boolean,
+        onChanged: () -> Unit,
+    ) {
+        var on by remember(enabled) { mutableStateOf(enabled) }
+        SwitchRow(
+            label = "Use as Home screen",
+            subtitle = "Register Frame as an Android Home launcher for dedicated photo frames.",
+            checked = on,
+            onCheckedChange = {
+                on = it
+                HomeLauncher.setEnabled(ctx, it)
+                onChanged()
+            },
+        )
+    }
+
+    @Composable
     private fun PrimaryBtn(label: String, onClick: () -> Unit) = Button(
         onClick = onClick,
         modifier = Modifier.fillMaxWidth().height(64.dp),
         colors = ButtonDefaults.buttonColors(containerColor = PortalColors.Blue),
     ) { Text(label, color = PortalColors.OnPrimary, fontSize = 18.sp) }
+
+    @Composable
+    private fun SecondaryBtn(
+        label: String,
+        modifier: Modifier = Modifier,
+        onClick: () -> Unit,
+    ) = Button(
+        onClick = onClick,
+        modifier = modifier.height(56.dp),
+        colors = ButtonDefaults.buttonColors(containerColor = PortalColors.Field),
+    ) { Text(label, color = PortalColors.Text, fontSize = 17.sp) }
 
     @Composable
     private fun ToggleRow(
@@ -697,6 +798,25 @@ class SettingsActivity : ComponentActivity() {
         onChanged: () -> Unit,
     ) {
         var on by remember(key) { mutableStateOf(prefs.getBoolean(key, def)) }
+        SwitchRow(
+            label = label,
+            subtitle = subtitle,
+            checked = on,
+            onCheckedChange = {
+                on = it
+                prefs.edit().putBoolean(key, it).apply()
+                onChanged()
+            },
+        )
+    }
+
+    @Composable
+    private fun SwitchRow(
+        label: String,
+        subtitle: String?,
+        checked: Boolean,
+        onCheckedChange: (Boolean) -> Unit,
+    ) {
         Row(
             Modifier.fillMaxWidth().padding(vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -708,12 +828,8 @@ class SettingsActivity : ComponentActivity() {
                 }
             }
             Switch(
-                checked = on,
-                onCheckedChange = {
-                    on = it
-                    prefs.edit().putBoolean(key, it).apply()
-                    onChanged()
-                },
+                checked = checked,
+                onCheckedChange = onCheckedChange,
                 colors = SwitchDefaults.colors(checkedTrackColor = PortalColors.Blue),
             )
         }

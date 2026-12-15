@@ -13,6 +13,7 @@
     <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
 
     <application
@@ -72,6 +73,20 @@
             android:theme="@style/Theme.Frame"
             android:excludeFromRecents="true"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout" />
+
+        <!-- Opt-in Home launcher alias for dedicated touch photo frames. Starts disabled so
+             Meta Portal installs keep their existing launcher and never trigger a Home chooser. -->
+        <activity-alias
+            android:name=".HomeLauncherActivity"
+            android:targetActivity=".SlideshowComposeActivity"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.HOME" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity-alias>
 
         <!-- Set the Google Photos shared-album URL over ADB (see ConfigReceiver). -->
         <receiver

@@ -17,21 +17,25 @@ import android.util.Log
  * when nothing is on screen, the photo is still saved and appears next time the frame wakes.
  */
 class DropServerService : Service() {
-
     private var server: LocalDropServer? = null
 
     override fun onCreate() {
         super.onCreate()
         startForeground(NOTI_ID, buildNotification())
         val token = DropAuth.token(this)
-        server = LocalDropServer(this, token) {
-            sendBroadcast(Intent(ACTION_UPLOAD).setPackage(packageName))
-        }.also { it.start() }
+        server =
+            LocalDropServer(this, token) {
+                sendBroadcast(Intent(ACTION_UPLOAD).setPackage(packageName))
+            }.also { it.start() }
         Log.i(TAG, "drop server service started")
     }
 
     // Sticky so the OS restarts us if killed — the frame should always be reachable.
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
+    override fun onStartCommand(
+        intent: Intent?,
+        flags: Int,
+        startId: Int,
+    ): Int = START_STICKY
 
     override fun onDestroy() {
         server?.stop()
@@ -42,7 +46,7 @@ class DropServerService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     private fun buildNotification(): Notification {
-        // minSdk 28, so notification channels always exist.
+        // minSdk 27 (Android 8.1), so notification channels always exist.
         val mgr = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
         val ch = NotificationChannel(CHANNEL, "Frame photo drop", NotificationManager.IMPORTANCE_LOW)
         ch.setShowBadge(false)
