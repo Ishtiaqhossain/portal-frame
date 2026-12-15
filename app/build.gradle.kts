@@ -12,12 +12,16 @@ plugins {
 // Release signing inputs, read from env vars (CI) or a local, git-ignored
 // keystore.properties (local release builds). Nothing secret is committed.
 // See RELEASING.md.
-val keystoreProps = Properties().apply {
-    val f = rootProject.file("keystore.properties")
-    if (f.exists()) FileInputStream(f).use { load(it) }
-}
-fun releaseSecret(env: String, prop: String): String? =
-    System.getenv(env) ?: keystoreProps.getProperty(prop)
+val keystoreProps =
+    Properties().apply {
+        val f = rootProject.file("keystore.properties")
+        if (f.exists()) FileInputStream(f).use { load(it) }
+    }
+
+fun releaseSecret(
+    env: String,
+    prop: String,
+): String? = System.getenv(env) ?: keystoreProps.getProperty(prop)
 
 android {
     namespace = "com.portalhacks.frame"
@@ -25,7 +29,7 @@ android {
 
     defaultConfig {
         applicationId = "com.portalhacks.frame"
-        minSdk = 28
+        minSdk = 27
         targetSdk = 29
         versionCode = 14
         versionName = "1.2.0"
@@ -47,6 +51,14 @@ android {
         kotlin.setSrcDirs(listOf("src"))
         res.setSrcDirs(listOf("res"))
         assets.setSrcDirs(listOf("assets"))
+    }
+    sourceSets["test"].apply {
+        java.setSrcDirs(listOf("test"))
+        kotlin.setSrcDirs(listOf("test"))
+    }
+
+    testOptions {
+        unitTests.isReturnDefaultValues = true
     }
 
     signingConfigs {
@@ -119,4 +131,7 @@ dependencies {
     implementation(libs.compose.material.icons.core)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.exifinterface)
+
+    testImplementation(libs.junit)
+    testImplementation(libs.org.json)
 }

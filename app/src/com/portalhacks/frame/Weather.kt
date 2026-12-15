@@ -5,7 +5,6 @@ import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
-import java.net.URL
 import kotlin.math.roundToInt
 
 /**
@@ -73,11 +72,13 @@ internal object Weather {
     private fun httpGet(urlStr: String): String {
         var c: HttpURLConnection? = null
         try {
-            c = URL(urlStr).openConnection() as HttpURLConnection
-            c.instanceFollowRedirects = true
-            c.connectTimeout = 10000
-            c.readTimeout = 12000
-            c.setRequestProperty("User-Agent", ImageLoader.UA)
+            c =
+                openHttpsConnection(
+                    urlStr,
+                    followRedirects = true,
+                    connectTimeoutMs = SHORT_CONNECT_TIMEOUT_MS,
+                    readTimeoutMs = SHORT_READ_TIMEOUT_MS,
+                )
             val input = BufferedInputStream(c.inputStream)
             val bos = ByteArrayOutputStream()
             val buf = ByteArray(4096)

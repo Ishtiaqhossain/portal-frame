@@ -8,7 +8,6 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
-import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
@@ -169,17 +168,13 @@ internal object ApplePhotosSource : PhotoProvider {
 
     /** POST [body] as JSON; returns (status, responseBody, X-Apple-MMe-Host header or ""). */
     private fun post(urlStr: String, body: String): Triple<Int, String, String> {
-        if (!urlStr.startsWith("https://")) throw IOException("refusing non-HTTPS iCloud URL")
         var c: HttpURLConnection? = null
         try {
-            c = URL(urlStr).openConnection() as HttpURLConnection
+            // Handle Apple's 330 partition redirect ourselves.
+            c = openHttpsConnection(urlStr, followRedirects = false)
             c.requestMethod = "POST"
-            c.instanceFollowRedirects = false // handle Apple's 330 partition redirect ourselves
-            c.connectTimeout = 15000
-            c.readTimeout = 20000
             c.doOutput = true
             c.setRequestProperty("Content-Type", "application/json")
-            c.setRequestProperty("User-Agent", ImageLoader.UA)
             c.setRequestProperty("Origin", "https://www.icloud.com")
             c.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
             val code = c.responseCode

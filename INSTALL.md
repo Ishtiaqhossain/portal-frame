@@ -210,7 +210,16 @@ The setup screen has two sides: **Set up** (screensaver, albums, add photos from
   Wi‑Fi** (and the network allows devices to talk to each other — some guest/public networks block
   this). Re-scan the QR from **Add photos from a phone** each session, and add photos in the browser
   page it opens (don't bookmark it — the link is single-use and only valid while that QR is shown).
-- **Videos are skipped.** Frame shows photos only; videos in the album are ignored.
+- **Videos in Google Photos albums.** Videos auto-play muted by default and fall back to their still
+  poster if offline. You can toggle video playback off under **Customize → Playback → Play album
+  videos (muted)** (videos in iCloud albums remain skipped).
+- **Using Frame as the Home screen on dedicated Android 8.1+ photo frames.** Enable **Customize →
+  Extras → Use as Home screen**, then choose **Frame** as the default Home app when Android prompts
+  (or run `adb shell cmd package set-home-activity com.portalhacks.frame/.HomeLauncherActivity`). The
+  frame will then boot straight into the slideshow and ignore accidental single taps. On frames
+  without a system navigation bar, allow **Display over other apps** (or run
+  `adb shell appops set com.portalhacks.frame SYSTEM_ALERT_WINDOW allow`) so a floating **← Back to
+  Frame** button appears whenever you open Wi‑Fi or Android settings.
 - **Only sample photos show.** That means no album is set (or it couldn't be reached) — open Frame
   and add your album again.
 

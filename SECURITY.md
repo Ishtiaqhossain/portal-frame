@@ -13,11 +13,16 @@ project — but reports are appreciated and will be looked at.
 
 ## Trust model & hardening
 
-- **Network.** The app only talks to the photo providers' hosts (Google Photos / iCloud and their
-  image CDNs), always over **HTTPS**. Cleartext traffic is disabled via
-  `res/xml/network_security_config.xml`, and the album fetch (`PhotoSources` → `GooglePhotosSource`
-  / `ApplePhotosSource`) and image download (`ImageLoader`) both refuse non-HTTPS URLs and cap
-  response sizes to avoid memory/disk exhaustion from a hostile or oversized response.
+- **Network.** Outbound traffic goes only to the configured photo providers (Google Photos / iCloud
+  and their image/video CDNs) plus the optional clock/note widgets (GeoJS and Open-Meteo for
+  weather, Advice Slip for fortunes), always over **HTTPS**. Cleartext traffic is disabled via
+  `res/xml/network_security_config.xml`, and all outbound HTTP calls share `openHttpsConnection`,
+  which refuses non-HTTPS URLs (used by album fetches, image downloads, video probes, weather, and
+  fortunes). Google Photos video stream probes (`VideoStreamResolver.resolve`) also enforce a
+  Google CDN host allowlist (`*.googleusercontent.com`, `*.googlevideo.com`) on the request and the
+  initial redirect hop (any subsequent redirects followed by `MediaPlayer` remain HTTPS-only via
+  network security config), and image/album downloads cap response sizes to avoid memory/disk
+  exhaustion.
 
 - **Public shared albums only.** Providers read **public, link-shared** albums via their public
   share endpoints — Google Photos by scraping the share page (the Library API was deprecated
@@ -31,9 +36,11 @@ project — but reports are appreciated and will be looked at.
   (`PhotoSources.matches`) — it persists only an empty value (clear) or a recognised Google Photos
   / iCloud shared-album link, ignoring anything else.
 
-- **`MainActivity` (exported).** The slideshow Activity is intentionally exported so it can be
-  launched for testing (`am start`) and by the screensaver trampoline. It displays photos only
-  and takes no untrusted parameters.
+- **`SlideshowComposeActivity` and `HomeLauncherActivity` (exported).** The slideshow Activity is
+  intentionally exported so it can be launched for testing (`am start`) and by the screensaver
+  trampoline. It displays photos/videos only and takes no untrusted parameters. The
+  `HomeLauncherActivity` alias (`CATEGORY_HOME`) starts disabled by default and is only enabled if
+  the user explicitly opts into Home-screen mode on a dedicated photo frame.
 
 - **Local photo-drop server ("AirDrop for Portal").** `DropServerService` runs a small embedded
   HTTP server (`LocalDropServer`, raw `ServerSocket`) so a phone on the same Wi-Fi can open the
@@ -58,8 +65,10 @@ project — but reports are appreciated and will be looked at.
 
 - **Permissions.** `INTERNET`, `ACCESS_NETWORK_STATE`, `CAMERA` (on-device QR scan, optional),
   `FOREGROUND_SERVICE` (the always-on drop server), `RECEIVE_BOOT_COMPLETED` (restart it after a
-  reboot), and `WRITE_SECURE_SETTINGS` (granted once over ADB to keep Frame as the screensaver).
-  `android:allowBackup="false"`.
+  reboot), `WRITE_SECURE_SETTINGS` (granted once over ADB to keep Frame as the screensaver), and
+  `SYSTEM_ALERT_WINDOW` (optional, only used in Home-screen mode on devices without a system
+  navigation bar to show a floating "Back to Frame" button while visiting Android settings;
+  auto-hides on return or after 5 minutes). `android:allowBackup="false"`.
 
 ## Supported versions
 

@@ -17,6 +17,7 @@ import android.graphics.Shader
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.text.Spannable
@@ -65,8 +66,8 @@ class SlideshowController(
     root: FrameLayout,
     private val loader: ImageLoader,
 ) {
-
     private val back: ImageView
+    private val videoPlayer: VideoSlidePlayer
     private val front: ImageView
     private val status: TextView
     private val info: TextView
@@ -117,7 +118,7 @@ class SlideshowController(
     private val ambientColor: Boolean // tint chrome to each photo's palette
     private val enhance: Boolean // on-device auto-levels + vibrance
     private val zoomFill: Boolean // single photos: crop to fill (vs whole photo + blurred fill).
-                                  // Pairs always fill their half regardless.
+    private val playVideos: Boolean // auto-play album videos muted
 
     // Ken Burns animation state.
     private val rnd = Random()
@@ -126,9 +127,11 @@ class SlideshowController(
     private var enhanceFilter: ColorMatrixColorFilter? = null // per-slide, or null
 
     private var items: MutableList<Slide> = ArrayList()
+    private var slots: List<DisplaySlot> = emptyList()
+    private var slotsPivoted = false
     private var remote = false
     private var index = 0
-    private var curIsPair = false // current frame shows a paired (two-photo) composite
+    private var slotIndex = 0
     private var running = false
     private var animGen = 0L
     private var onDismiss: Runnable? = null
@@ -151,6 +154,7 @@ class SlideshowController(
     private var noteDx = 0f
     private var noteDy = 0f
     private var draggingNote = false
+
     // Master switch for the whole sticky-note + fortune overlay (off unless the user opts in).
     // When false the note never shows and the fortune line is never fetched.
     private val notesEnabled: Boolean
@@ -166,7 +170,7 @@ class SlideshowController(
         val prefs = context.getSharedPreferences(ConfigReceiver.PREFS, Context.MODE_PRIVATE)
         intervalMs = prefs.getLong(ConfigReceiver.KEY_DELAY_MS, ConfigReceiver.DEFAULT_DELAY_MS)
         autoFadeMs = prefs.getLong(ConfigReceiver.KEY_FADE_MS, ConfigReceiver.DEFAULT_FADE_MS)
-        shuffle = prefs.getBoolean(ConfigReceiver.KEY_SHUFFLE, false)
+        shuffle = prefs.getBoolean(ConfigReceiver.KEY_SHUFFLE, ConfigReceiver.DEFAULT_SHUFFLE)
         pairs = prefs.getBoolean(ConfigReceiver.KEY_PAIRS, ConfigReceiver.DEFAULT_PAIRS)
         kenBurns = prefs.getBoolean(ConfigReceiver.KEY_KEN_BURNS, ConfigReceiver.DEFAULT_KEN_BURNS)
         showClock = prefs.getBoolean(ConfigReceiver.KEY_CLOCK, ConfigReceiver.DEFAULT_CLOCK)
@@ -179,6 +183,7 @@ class SlideshowController(
         ambientColor = prefs.getBoolean(ConfigReceiver.KEY_AMBIENT, ConfigReceiver.DEFAULT_AMBIENT)
         enhance = prefs.getBoolean(ConfigReceiver.KEY_ENHANCE, ConfigReceiver.DEFAULT_ENHANCE)
         zoomFill = prefs.getBoolean(ConfigReceiver.KEY_ZOOM_FILL, ConfigReceiver.DEFAULT_ZOOM_FILL)
+        playVideos = prefs.getBoolean(ConfigReceiver.KEY_VIDEOS, ConfigReceiver.DEFAULT_VIDEOS)
         clockDx = prefs.getFloat(ConfigReceiver.KEY_CLOCK_DX, ConfigReceiver.DEFAULT_CLOCK_DX)
         clockDy = prefs.getFloat(ConfigReceiver.KEY_CLOCK_DY, ConfigReceiver.DEFAULT_CLOCK_DY)
         clockScale = prefs.getFloat(ConfigReceiver.KEY_CLOCK_SCALE, ConfigReceiver.DEFAULT_CLOCK_SCALE)
@@ -191,6 +196,7 @@ class SlideshowController(
 
         root.setBackgroundColor(Color.BLACK)
         back = newImageView()
+        videoPlayer = VideoSlidePlayer(context, handler)
         front = newImageView()
         front.alpha = 0f
 
@@ -202,24 +208,30 @@ class SlideshowController(
         // Gradient scrims so the white system-overlay pills (top) and our caption
         // text (bottom) stay legible over bright photos — per the Portal design rules.
         val topScrim = View(context)
-        topScrim.background = GradientDrawable(
-            GradientDrawable.Orientation.TOP_BOTTOM,
-            intArrayOf(0x99000000.toInt(), 0x00000000),
-        )
-        val tsp = FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT, Ui.dp(context, 96f),
-        )
+        topScrim.background =
+            GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(0x99000000.toInt(), 0x00000000),
+            )
+        val tsp =
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                Ui.dp(context, 96f),
+            )
         tsp.gravity = Gravity.TOP
         topScrim.layoutParams = tsp
 
         val bottomScrim = View(context)
-        bottomScrim.background = GradientDrawable(
-            GradientDrawable.Orientation.BOTTOM_TOP,
-            intArrayOf(0xB3000000.toInt(), 0x00000000),
-        )
-        val bsp = FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT, Ui.dp(context, 150f),
-        )
+        bottomScrim.background =
+            GradientDrawable(
+                GradientDrawable.Orientation.BOTTOM_TOP,
+                intArrayOf(0xB3000000.toInt(), 0x00000000),
+            )
+        val bsp =
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                Ui.dp(context, 150f),
+            )
         bsp.gravity = Gravity.BOTTOM
         bottomScrim.layoutParams = bsp
 
@@ -229,10 +241,11 @@ class SlideshowController(
         status.typeface = Ui.medium(context)
         status.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
         status.setShadowLayer(6f, 0f, 1f, Color.BLACK)
-        val sp = FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.WRAP_CONTENT,
-            FrameLayout.LayoutParams.WRAP_CONTENT,
-        )
+        val sp =
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+            )
         sp.gravity = Gravity.TOP or Gravity.START
         sp.leftMargin = margin
         sp.topMargin = Ui.dp(context, 24f)
@@ -244,10 +257,11 @@ class SlideshowController(
         info.typeface = Ui.medium(context)
         info.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
         info.setShadowLayer(8f, 0f, 1f, Color.BLACK)
-        val ip = FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.WRAP_CONTENT,
-            FrameLayout.LayoutParams.WRAP_CONTENT,
-        )
+        val ip =
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+            )
         ip.gravity = Gravity.BOTTOM or Gravity.END
         ip.rightMargin = margin
         ip.bottomMargin = clockBottom // align with the clock's date line, not the screen edge
@@ -255,10 +269,11 @@ class SlideshowController(
 
         // Bottom-left: a large clock with a "day, date · weather" line beneath it
         // (Nest/Portal photo-frame style). Time uses a clean, AM/PM-free format.
-        timeFmt = SimpleDateFormat(
-            if (android.text.format.DateFormat.is24HourFormat(context)) "H:mm" else "h:mm",
-            Locale.getDefault(),
-        )
+        timeFmt =
+            SimpleDateFormat(
+                if (android.text.format.DateFormat.is24HourFormat(context)) "H:mm" else "h:mm",
+                Locale.getDefault(),
+            )
         clock = TextView(context)
         clock.setTextColor(Color.WHITE)
         clock.typeface = Ui.clockFace(context) // match the Portal native clock
@@ -281,10 +296,11 @@ class SlideshowController(
         clockFaceView = ClockFaceView(context)
         clockFaceView.visibility = View.GONE
         clockBox.addView(clockFaceView)
-        val cbp = FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.WRAP_CONTENT,
-            FrameLayout.LayoutParams.WRAP_CONTENT,
-        )
+        val cbp =
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+            )
         cbp.gravity = Gravity.BOTTOM or Gravity.START
         cbp.leftMargin = margin
         cbp.bottomMargin = clockBottom // match the Portal home clock's height off the bottom
@@ -299,9 +315,11 @@ class SlideshowController(
         clockEditHint.gravity = Gravity.CENTER_HORIZONTAL
         clockEditHint.setShadowLayer(8f, 0f, 1f, Color.BLACK)
         clockEditHint.visibility = View.GONE
-        val cehp = FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
-        )
+        val cehp =
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+            )
         cehp.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
         cehp.topMargin = Ui.dp(context, 40f)
         clockEditHint.layoutParams = cehp
@@ -319,19 +337,22 @@ class SlideshowController(
         // Extra top padding leaves room for the tape; extra bottom-right for the folded corner.
         noteBox.setPadding(notePadH, Ui.dp(context, 26f), notePadH + Ui.dp(context, 6f), Ui.dp(context, 24f))
         noteBox.maxWidth = Ui.dp(context, 300f)
-        noteBox.background = StickyNoteBg(
-            top = 0xFFFFEFA8.toInt(), // lighter amber at the top edge
-            bottom = 0xFFFFD24A.toInt(), // deeper amber toward the bottom
-            fold = 0xFFE8B838.toInt(), // underside of the folded corner
-            tape = 0x33FFFFFF, // matte translucent tape
-            radiusPx = Ui.dp(context, 5f).toFloat(),
-            foldPx = Ui.dp(context, 26f).toFloat(),
-        )
+        noteBox.background =
+            StickyNoteBg(
+                top = 0xFFFFEFA8.toInt(), // lighter amber at the top edge
+                bottom = 0xFFFFD24A.toInt(), // deeper amber toward the bottom
+                fold = 0xFFE8B838.toInt(), // underside of the folded corner
+                tape = 0x33FFFFFF, // matte translucent tape
+                radiusPx = Ui.dp(context, 5f).toFloat(),
+                foldPx = Ui.dp(context, 26f).toFloat(),
+            )
         noteBox.elevation = Ui.dp(context, 12f).toFloat() // drop shadow
         noteBox.rotation = -3f // casual "stuck on" tilt
-        val np = FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
-        )
+        val np =
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+            )
         np.gravity = Gravity.TOP or Gravity.END
         np.topMargin = Ui.dp(context, 104f) // clear the Portal system pills + top scrim
         np.rightMargin = Ui.dp(context, 44f)
@@ -360,13 +381,16 @@ class SlideshowController(
         binBox.addView(
             binLabel,
             LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
             ).apply { topMargin = Ui.dp(context, 2f) },
         )
         binBox.visibility = View.GONE
-        val binp = FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
-        )
+        val binp =
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+            )
         binp.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
         binp.bottomMargin = Ui.dp(context, 56f)
         binBox.layoutParams = binp
@@ -376,27 +400,30 @@ class SlideshowController(
         nightTint = View(context)
         nightTint.setBackgroundColor(0xFFFF8A2A.toInt())
         nightTint.alpha = 0f
-        nightTint.layoutParams = FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT,
-            FrameLayout.LayoutParams.MATCH_PARENT,
-        )
+        nightTint.layoutParams =
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            )
 
         // Edge vignette tinted to each photo's mood color (Ambilight-for-photos).
         ambientGlow = View(context)
-        ambientGlow.layoutParams = FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT,
-            FrameLayout.LayoutParams.MATCH_PARENT,
-        )
+        ambientGlow.layoutParams =
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            )
         if (!ambientColor) {
             ambientGlow.visibility = View.GONE
         }
 
         // Shimmer over the dark first frame so it never looks "stuck" while loading.
         shimmer = ShimmerView(context)
-        shimmer.layoutParams = FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT,
-            FrameLayout.LayoutParams.MATCH_PARENT,
-        )
+        shimmer.layoutParams =
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            )
 
         // Centered, larger, weather-less clock for low-light "clock only" mode — a touch
         // dimmer than the overlay clock. Hidden until setClockOnly(true).
@@ -419,19 +446,24 @@ class SlideshowController(
         clockOnlyBox.addView(
             bigClock,
             LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
             ),
         )
-        val bdlp = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT,
-        )
+        val bdlp =
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            )
         bdlp.topMargin = Ui.dp(context, 4f)
         clockOnlyBox.addView(bigDate, bdlp)
         applyClockFace() // restyle the overlay clock per the chosen face (default: classic)
         // Full-width box so the centered clock never clips; vertically centred on screen.
-        val colp = FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT,
-        )
+        val colp =
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+            )
         colp.gravity = Gravity.CENTER_VERTICAL
         clockOnlyBox.layoutParams = colp
         clockOnlyBox.visibility = View.GONE
@@ -440,9 +472,10 @@ class SlideshowController(
         // invariant is "clock-only clock visible => screen is dark".
         clockOnlyScrim = View(context)
         clockOnlyScrim.setBackgroundColor(Color.BLACK)
-        clockOnlyScrim.layoutParams = FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT,
-        )
+        clockOnlyScrim.layoutParams =
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT,
+            )
         clockOnlyScrim.visibility = View.GONE
 
         if (!showClock) {
@@ -453,6 +486,7 @@ class SlideshowController(
         }
 
         root.addView(back)
+        root.addView(videoPlayer.container)
         root.addView(front)
         root.addView(ambientGlow)
         root.addView(nightTint)
@@ -468,6 +502,14 @@ class SlideshowController(
         root.addView(noteBox)
         root.addView(binBox)
         root.addView(buildTouchOverlay())
+        root.addOnLayoutChangeListener { _, l, t, r, b, _, _, _, _ ->
+            val w = r - l
+            val h = b - t
+            val resized = w != reqW || h != reqH
+            if (min(w, h) > 0 && resized) {
+                root.post { applyScreenDimensions(w, h) }
+            }
+        }
         applyNote()
         clockBox.post { applyClockTransformNow() } // apply saved position/size once laid out
 
@@ -510,11 +552,12 @@ class SlideshowController(
             return
         }
         val manual = noteText.trim()
-        val text = when {
-            manual.isNotEmpty() -> manual
-            fortuneEnabled -> fortuneLine?.trim().orEmpty()
-            else -> ""
-        }
+        val text =
+            when {
+                manual.isNotEmpty() -> manual
+                fortuneEnabled -> fortuneLine?.trim().orEmpty()
+                else -> ""
+            }
         if (text.isEmpty() || clockOnly) {
             noteBox.visibility = View.GONE
         } else {
@@ -528,7 +571,10 @@ class SlideshowController(
     // ------------------------------------------------ sticky-note drag / dismiss
 
     /** True if (x,y) in root coords falls on the note (padded a little for an easy grab). */
-    private fun isOnNote(x: Float, y: Float): Boolean {
+    private fun isOnNote(
+        x: Float,
+        y: Float,
+    ): Boolean {
         if (noteBox.visibility != View.VISIBLE || noteBox.width == 0) return false
         val pad = Ui.dp(context, 10f)
         val l = noteBox.left + noteBox.translationX - pad
@@ -539,7 +585,10 @@ class SlideshowController(
     }
 
     /** Move the note by a touch delta, clamped so its centre stays on screen. */
-    private fun dragNoteBy(dx: Float, dy: Float) {
+    private fun dragNoteBy(
+        dx: Float,
+        dy: Float,
+    ) {
         val baseCx = noteBox.left + noteBox.width / 2f
         val baseCy = noteBox.top + noteBox.height / 2f
         val edge = Ui.dp(context, 8f).toFloat()
@@ -650,9 +699,17 @@ class SlideshowController(
         var typeface = Ui.clockFace(context)
         var showDate = true
         when (clockFaceId) {
-            "minimal" -> { timeSp = 54f; showDate = false } // just the time, quietly
-            "big" -> { timeSp = 132f } // a statement clock
-            "modern" -> { timeSp = 84f; typeface = Ui.bold(context) } // Inter Bold, editorial
+            "minimal" -> {
+                timeSp = 54f
+                showDate = false
+            } // just the time, quietly
+            "big" -> {
+                timeSp = 132f
+            } // a statement clock
+            "modern" -> {
+                timeSp = 84f
+                typeface = Ui.bold(context)
+            } // Inter Bold, editorial
             else -> {} // "classic": the Portal-native clock font, date + weather
         }
         clock.setTextSize(TypedValue.COMPLEX_UNIT_SP, timeSp)
@@ -690,7 +747,10 @@ class SlideshowController(
     }
 
     /** True if (x,y) in root coords falls on the clock (its scaled bounds, padded for easy grab). */
-    private fun isOnClock(x: Float, y: Float): Boolean {
+    private fun isOnClock(
+        x: Float,
+        y: Float,
+    ): Boolean {
         if (clockBox.width == 0) return false
         val pad = Ui.dp(context, 24f)
         val cx = clockBox.left + clockBox.translationX + clockBox.width / 2f
@@ -702,9 +762,10 @@ class SlideshowController(
 
     private fun enterClockEdit() {
         editingClock = true
-        clockBox.background = Ui.roundRect(0x33000000, Ui.dp(context, 14f)).apply {
-            setStroke(Ui.dp(context, 2f), Ui.BLUE)
-        }
+        clockBox.background =
+            Ui.roundRect(0x33000000, Ui.dp(context, 14f)).apply {
+                setStroke(Ui.dp(context, 2f), Ui.BLUE)
+            }
         clockEditHint.visibility = View.VISIBLE
     }
 
@@ -716,7 +777,10 @@ class SlideshowController(
     }
 
     /** Move the clock by a touch delta, clamped so its centre stays on screen. */
-    private fun dragClockBy(dx: Float, dy: Float) {
+    private fun dragClockBy(
+        dx: Float,
+        dy: Float,
+    ) {
         val baseCx = clockBox.left + clockBox.width / 2f
         val baseCy = clockBox.top + clockBox.height / 2f
         val edge = Ui.dp(context, 8f).toFloat()
@@ -739,177 +803,209 @@ class SlideshowController(
 
     private fun newImageView(): ImageView {
         val iv = ImageView(context)
-        iv.layoutParams = FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT,
-            FrameLayout.LayoutParams.MATCH_PARENT,
-        )
+        iv.layoutParams =
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            )
         iv.scaleType = ImageView.ScaleType.CENTER_CROP
         return iv
     }
 
     private fun buildTouchOverlay(): View {
         val overlay = View(context)
-        overlay.layoutParams = FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT,
-            FrameLayout.LayoutParams.MATCH_PARENT,
-        )
+        overlay.layoutParams =
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            )
         overlay.isClickable = true
         overlay.isFocusable = true
-        overlay.setOnTouchListener(object : View.OnTouchListener {
-            private var downX = 0f
-            private var downY = 0f
-            private var downTime = 0L
-            private var lastX = 0f
-            private var lastY = 0f
-            private var handled = false
-            private var moved = false
-            private var pinching = false
-            private var pinchStartDist = 0f
-            private var pinchBaseScale = 1f
-            private var pendingLong: Runnable? = null
+        overlay.setOnTouchListener(
+            object : View.OnTouchListener {
+                private var downX = 0f
+                private var downY = 0f
+                private var downTime = 0L
+                private var lastX = 0f
+                private var lastY = 0f
+                private var handled = false
+                private var moved = false
+                private var pinching = false
+                private var pinchStartDist = 0f
+                private var pinchBaseScale = 1f
+                private var pendingLong: Runnable? = null
 
-            private fun cancelLong() {
-                pendingLong?.let {
-                    handler.removeCallbacks(it)
-                    pendingLong = null
-                }
-            }
-
-            private fun twoPointerDist(e: MotionEvent): Float {
-                if (e.pointerCount < 2) return 0f
-                return Math.hypot(
-                    (e.getX(0) - e.getX(1)).toDouble(), (e.getY(0) - e.getY(1)).toDouble(),
-                ).toFloat()
-            }
-
-            override fun onTouch(v: View, e: MotionEvent): Boolean {
-                when (e.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> {
-                        downX = e.x; downY = e.y; lastX = e.x; lastY = e.y
-                        downTime = e.eventTime
-                        handled = false
-                        moved = false
-                        pinching = false
-                        v.parent?.requestDisallowInterceptTouchEvent(true)
-                        cancelLong()
-                        if (!editingClock && isOnNote(e.x, e.y)) {
-                            // Touch started on the note → drag it directly (no long-press); the
-                            // bin appears so it can be dropped there to dismiss.
-                            draggingNote = true
-                            showBin()
-                            return true
-                        }
-                        if (!editingClock) {
-                            // Long-press ON the clock → grab it for edit; elsewhere → settings.
-                            val onClock = isOnClock(e.x, e.y)
-                            if (onClock || onSettings != null) {
-                                val pl = Runnable {
-                                    pendingLong = null
-                                    handled = true // suppress the tap-dismiss on release
-                                    if (onClock) enterClockEdit() else onSettings?.run()
-                                }
-                                pendingLong = pl
-                                handler.postDelayed(pl, LONG_PRESS_MS)
-                            }
-                        }
-                        return true
+                private fun cancelLong() {
+                    pendingLong?.let {
+                        handler.removeCallbacks(it)
+                        pendingLong = null
                     }
-                    MotionEvent.ACTION_POINTER_DOWN -> {
-                        if (editingClock) {
+                }
+
+                private fun twoPointerDist(e: MotionEvent): Float {
+                    if (e.pointerCount < 2) return 0f
+                    return Math.hypot(
+                        (e.getX(0) - e.getX(1)).toDouble(),
+                        (e.getY(0) - e.getY(1)).toDouble(),
+                    ).toFloat()
+                }
+
+                override fun onTouch(v: View, e: MotionEvent): Boolean {
+                    when (e.actionMasked) {
+                        MotionEvent.ACTION_DOWN -> {
+                            downX = e.x
+                            downY = e.y
+                            lastX = e.x
+                            lastY = e.y
+                            downTime = e.eventTime
+                            handled = false
+                            moved = false
+                            pinching = false
+                            v.parent?.requestDisallowInterceptTouchEvent(true)
                             cancelLong()
-                            pinching = true
-                            pinchStartDist = twoPointerDist(e)
-                            pinchBaseScale = clockScale
-                        }
-                        return true
-                    }
-                    MotionEvent.ACTION_MOVE -> {
-                        if (draggingNote) {
-                            dragNoteBy(e.x - lastX, e.y - lastY)
-                            lastX = e.x; lastY = e.y
-                            updateBinHover()
-                            return true
-                        }
-                        if (editingClock) {
-                            if (pinching && e.pointerCount >= 2) {
-                                val d = twoPointerDist(e)
-                                if (pinchStartDist > 0f) {
-                                    clockScale = (pinchBaseScale * d / pinchStartDist)
-                                        .coerceIn(CLOCK_SCALE_MIN, CLOCK_SCALE_MAX)
-                                    applyClockScale()
+                            if (!editingClock && isOnNote(e.x, e.y)) {
+                                // Touch started on the note → drag it directly (no long-press); the
+                                // bin appears so it can be dropped there to dismiss.
+                                draggingNote = true
+                                showBin()
+                                return true
+                            }
+                            if (!editingClock) {
+                                // Long-press ON the clock → grab it for edit; elsewhere → settings.
+                                val onClock = isOnClock(e.x, e.y)
+                                if (onClock || onSettings != null) {
+                                    val pl =
+                                        Runnable {
+                                            pendingLong = null
+                                            handled = true // suppress the tap-dismiss on release
+                                            if (onClock) enterClockEdit() else onSettings?.run()
+                                        }
+                                    pendingLong = pl
+                                    handler.postDelayed(pl, LONG_PRESS_MS)
                                 }
-                            } else {
-                                dragClockBy(e.x - lastX, e.y - lastY)
-                                lastX = e.x; lastY = e.y
-                                if (abs(e.x - downX) > TAP_SLOP || abs(e.y - downY) > TAP_SLOP) moved = true
                             }
-                        } else if (!handled) {
-                            val dx = e.x - downX
-                            val dy = e.y - downY
-                            if (abs(dx) > TAP_SLOP || abs(dy) > TAP_SLOP) {
-                                cancelLong() // finger moved — not a long press
-                            }
-                            if (abs(dx) > SWIPE_MIN_DISTANCE && abs(dx) > abs(dy)) {
-                                handled = true
-                                if (dx < 0) showNext() else showPrevious()
-                            }
-                        }
-                        return true
-                    }
-                    MotionEvent.ACTION_POINTER_UP -> {
-                        if (editingClock && pinching) {
-                            persistClockTransform()
-                            pinching = false
-                            // Continue dragging with whichever pointer remains (avoid a jump).
-                            val rem = if (e.actionIndex == 0) 1 else 0
-                            if (e.pointerCount > rem) { lastX = e.getX(rem); lastY = e.getY(rem) }
-                            moved = true
-                        }
-                        return true
-                    }
-                    MotionEvent.ACTION_UP -> {
-                        cancelLong()
-                        if (draggingNote) {
-                            draggingNote = false
-                            if (noteOverBin()) dismissNote() else persistNotePos()
-                            hideBin()
                             return true
                         }
-                        if (editingClock) {
-                            val dt = e.eventTime - downTime
-                            if (!moved && !pinching && abs(e.x - downX) < TAP_SLOP &&
-                                abs(e.y - downY) < TAP_SLOP && dt < TAP_TIMEOUT_MS
-                            ) {
-                                exitClockEdit() // a clean tap finishes editing
-                            } else {
-                                persistClockTransform() // a drag/pinch ended — stay in edit mode
+                        MotionEvent.ACTION_POINTER_DOWN -> {
+                            if (editingClock) {
+                                cancelLong()
+                                pinching = true
+                                pinchStartDist = twoPointerDist(e)
+                                pinchBaseScale = clockScale
                             }
-                            pinching = false
-                        } else if (!handled) {
-                            val dx = e.x - downX
-                            val dy = e.y - downY
-                            val dt = e.eventTime - downTime
-                            if (abs(dx) > SWIPE_MIN_DISTANCE && abs(dx) > abs(dy)) {
-                                if (dx < 0) showNext() else showPrevious()
-                            } else if (abs(dx) < TAP_SLOP && abs(dy) < TAP_SLOP &&
-                                dt < TAP_TIMEOUT_MS && onDismiss != null
-                            ) {
-                                onDismiss?.run()
-                            }
+                            return true
                         }
-                        return true
+                        MotionEvent.ACTION_MOVE -> {
+                            if (draggingNote) {
+                                dragNoteBy(e.x - lastX, e.y - lastY)
+                                lastX = e.x
+                                lastY = e.y
+                                updateBinHover()
+                                return true
+                            }
+                            if (editingClock) {
+                                if (pinching && e.pointerCount >= 2) {
+                                    val d = twoPointerDist(e)
+                                    if (pinchStartDist > 0f) {
+                                        clockScale =
+                                            (pinchBaseScale * d / pinchStartDist)
+                                                .coerceIn(CLOCK_SCALE_MIN, CLOCK_SCALE_MAX)
+                                        applyClockScale()
+                                    }
+                                } else {
+                                    dragClockBy(e.x - lastX, e.y - lastY)
+                                    lastX = e.x
+                                    lastY = e.y
+                                    if (abs(e.x - downX) > TAP_SLOP || abs(e.y - downY) > TAP_SLOP) moved = true
+                                }
+                            } else if (!handled) {
+                                val dx = e.x - downX
+                                val dy = e.y - downY
+                                if (abs(dx) > TAP_SLOP || abs(dy) > TAP_SLOP) {
+                                    cancelLong() // finger moved — not a long press
+                                }
+                                if (abs(dx) > SWIPE_MIN_DISTANCE && abs(dx) > abs(dy)) {
+                                    handled = true
+                                    if (dx < 0) showNext() else showPrevious()
+                                }
+                            }
+                            return true
+                        }
+                        MotionEvent.ACTION_POINTER_UP -> {
+                            if (editingClock && pinching) {
+                                persistClockTransform()
+                                pinching = false
+                                // Continue dragging with whichever pointer remains (avoid a jump).
+                                val rem = if (e.actionIndex == 0) 1 else 0
+                                if (e.pointerCount > rem) {
+                                    lastX = e.getX(rem)
+                                    lastY = e.getY(rem)
+                                }
+                                moved = true
+                            }
+                            return true
+                        }
+                        MotionEvent.ACTION_UP -> {
+                            cancelLong()
+                            if (draggingNote) {
+                                draggingNote = false
+                                if (noteOverBin()) dismissNote() else persistNotePos()
+                                hideBin()
+                                return true
+                            }
+                            if (editingClock) {
+                                val dt = e.eventTime - downTime
+                                if (!moved && !pinching && abs(e.x - downX) < TAP_SLOP &&
+                                    abs(e.y - downY) < TAP_SLOP && dt < TAP_TIMEOUT_MS
+                                ) {
+                                    exitClockEdit() // a clean tap finishes editing
+                                } else {
+                                    persistClockTransform() // a drag/pinch ended — stay in edit mode
+                                }
+                                pinching = false
+                            } else if (!handled) {
+                                val dx = e.x - downX
+                                val dy = e.y - downY
+                                val dt = e.eventTime - downTime
+                                if (abs(dx) > SWIPE_MIN_DISTANCE && abs(dx) > abs(dy)) {
+                                    if (dx < 0) showNext() else showPrevious()
+                                } else if (abs(dx) < TAP_SLOP && abs(dy) < TAP_SLOP &&
+                                    dt < TAP_TIMEOUT_MS && onDismiss != null
+                                ) {
+                                    onDismiss?.run()
+                                }
+                            }
+                            return true
+                        }
+                        MotionEvent.ACTION_CANCEL -> {
+                            cancelLong()
+                            if (draggingNote) {
+                                draggingNote = false
+                                persistNotePos()
+                                hideBin()
+                            }
+                            if (editingClock) {
+                                pinching = false
+                                persistClockTransform()
+                            }
+                            return true
+                        }
+                        else -> return true
                     }
-                    MotionEvent.ACTION_CANCEL -> {
-                        cancelLong()
-                        if (draggingNote) { draggingNote = false; persistNotePos(); hideBin() }
-                        if (editingClock) { pinching = false; persistClockTransform() }
-                        return true
-                    }
-                    else -> return true
                 }
-            }
-        })
+            },
+        )
         return overlay
+    }
+
+    /** Reset to bundled samples (e.g. after the user removes the last configured album). */
+    fun resetToSamples() {
+        items = ArrayList()
+        slots = emptyList()
+        remote = false
+        index = 0
+        slotIndex = 0
+        start()
     }
 
     fun start() {
@@ -932,22 +1028,28 @@ class SlideshowController(
         if (onThisDay) {
             promoteOnThisDay(items) // no-op for bundled samples (no dates)
         }
-        if (items.isEmpty()) {
+        rebuildSlots()
+        if (slots.isEmpty()) {
             status.text = "No slides found in assets/$SLIDES_DIR"
             back.setBackgroundColor(Color.DKGRAY)
             return
         }
-        index = 0
+        slotIndex = 0
+        index = slots[0].primary
         Log.i(
             TAG,
             "Slideshow started with " + items.size +
-                (if (remote) " album photos" else " bundled slides"),
+                (if (remote) " album items" else " bundled slides"),
         )
-        showImmediate(0)
+        if (!clockOnly) {
+            showSlotImmediate(0)
+        }
     }
 
     fun stop() {
         running = false
+        animGen++
+        videoPlayer.stop()
         handler.removeCallbacks(autoTick)
         handler.removeCallbacks(clockTick)
         handler.removeCallbacks(secondsTick)
@@ -955,10 +1057,13 @@ class SlideshowController(
         handler.removeCallbacks(fortuneTick)
         shimmer.stopSweep()
         front.animate().cancel()
-        kbAnim?.let {
-            it.cancel()
-            kbAnim = null
-        }
+        cancelKenBurns()
+    }
+
+    /** Release long-lived resources (video executor) when the host Activity is destroyed. */
+    fun shutdown() {
+        stop()
+        videoPlayer.shutdown()
     }
 
     /**
@@ -972,14 +1077,38 @@ class SlideshowController(
         val dm = context.resources.displayMetrics
         val w = if (dm.widthPixels > 0) dm.widthPixels else reqW
         val h = if (dm.heightPixels > 0) dm.heightPixels else reqH
+        applyScreenDimensions(w, h)
+    }
+
+    private fun applyScreenDimensions(
+        w: Int,
+        h: Int,
+    ) {
         if (w == reqW && h == reqH) {
             return // no real dimension change
         }
         reqW = w
         reqH = h
         screenPortrait = reqH > reqW
-        if (running && items.isNotEmpty() && index in items.indices) {
-            showImmediate(index) // rebuild the current frame for the new orientation
+        clockBox.post { applyClockTransformNow() }
+        applyNote()
+        videoPlayer.updateScreenSize(w, h)
+        if (items.isNotEmpty()) {
+            val currentItem = index.coerceIn(0, items.lastIndex)
+            rebuildSlots(pivot = currentItem)
+            slotIndex = SlidePlan.findSlotForItem(slots, currentItem)
+            index = slots.getOrNull(slotIndex)?.primary ?: 0
+        }
+        val canRedraw = !clockOnly && !videoPlayer.isActive && running
+        if (canRedraw && slots.isNotEmpty()) {
+            showSlotImmediate(slotIndex)
+        }
+    }
+
+    private fun cancelKenBurns() {
+        kbAnim?.let {
+            it.cancel()
+            kbAnim = null
         }
     }
 
@@ -991,10 +1120,8 @@ class SlideshowController(
      */
     fun blank() {
         animGen++
-        kbAnim?.let {
-            it.cancel()
-            kbAnim = null
-        }
+        videoPlayer.stop()
+        cancelKenBurns()
         front.animate().cancel()
         front.setImageDrawable(null)
         front.alpha = 0f
@@ -1039,43 +1166,31 @@ class SlideshowController(
                 shimmer.startSweep()
             }
             clockBox.visibility = if (showClock) View.VISIBLE else View.GONE
-            if (running && items.isNotEmpty()) {
-                showImmediate(index) // resume photos + auto-advance
+            if (running && slots.isNotEmpty()) {
+                resumeChrome()
+                showSlotImmediate(slotIndex.coerceIn(0, slots.lastIndex))
             }
         }
     }
 
     /** Swap the photo source at runtime (e.g. bundled samples -> album). */
     fun setItems(newItems: List<Slide>?) {
-        if (newItems == null || newItems.isEmpty()) {
+        if (newItems.isNullOrEmpty()) {
             return
         }
-        items = ArrayList(newItems)
-        if (shuffle) {
-            smartShuffle(items)
-        }
-        if (onThisDay) {
-            promoteOnThisDay(items)
-        }
-        remote = true
+        prepareRemoteItems(newItems)
+        slotIndex = 0
+        index = slots.firstOrNull()?.primary ?: 0
+        running = true
         if (clockOnly) {
+            startClock()
             return // keep showing the clock; the new photos display when light returns
         }
-        handler.removeCallbacks(autoTick)
-        startClock()
-        if (showClock) {
-            startWeather()
-        }
-        startFortune()
-        if (!shimmerHidden) {
-            shimmer.startSweep()
-        }
+        resumeChrome()
         front.animate().cancel()
         front.alpha = 0f
-        index = 0
-        running = true
-        Log.i(TAG, "Source switched to " + items.size + " album photos")
-        showImmediate(0)
+        Log.i(TAG, "Source switched to ${items.size} album items (${slots.size} slots)")
+        showSlotImmediate(0)
     }
 
     /**
@@ -1084,11 +1199,40 @@ class SlideshowController(
      * instead of waiting for the rotation to reach it. Falls back to the first item if
      * [showId] isn't present.
      */
-    fun setItemsShowing(newItems: List<Slide>?, showId: String, instant: Boolean = false) {
+    fun setItemsShowing(
+        newItems: List<Slide>?,
+        showId: String,
+        instant: Boolean = false,
+    ) {
         if (newItems.isNullOrEmpty()) {
             return
         }
-        items = ArrayList(newItems)
+        prepareRemoteItems(newItems)
+        val itemIdx = items.indexOfFirst { it.id == showId }.let { if (it < 0) 0 else it }
+        val targetSlot = SlidePlan.findSlotForItem(slots, itemIdx)
+        slotIndex = targetSlot
+        index = slots.getOrNull(targetSlot)?.primary ?: 0
+        running = true
+        if (clockOnly) {
+            startClock()
+            return // keep showing the clock; the new photo displays when light returns
+        }
+        resumeChrome()
+        if (instant) {
+            showSlotImmediate(targetSlot)
+        } else {
+            transitionToSlot(targetSlot, autoFadeMs)
+        }
+    }
+
+    private fun prepareRemoteItems(newItems: List<Slide>) {
+        val filtered =
+            if (playVideos) {
+                newItems
+            } else {
+                newItems.filter { !it.isVideo }.ifEmpty { newItems }
+            }
+        items = ArrayList(filtered)
         if (shuffle) {
             smartShuffle(items)
         }
@@ -1096,14 +1240,15 @@ class SlideshowController(
             promoteOnThisDay(items)
         }
         remote = true
-        // Set index/running BEFORE the clock-only return so that when light returns,
-        // setClockOnly(false) calls showImmediate(index) with a valid index for the new list.
-        val target = items.indexOfFirst { it.id == showId }.let { if (it < 0) 0 else it }
-        index = target
-        running = true
-        if (clockOnly) {
-            return // keep showing the clock; the new photo displays when light returns
-        }
+        rebuildSlots()
+    }
+
+    private fun rebuildSlots(pivot: Int = 0) {
+        slotsPivoted = pivot > 0
+        slots = SlidePlan.build(items, pairs, screenPortrait, pivot = pivot)
+    }
+
+    private fun resumeChrome() {
         handler.removeCallbacks(autoTick)
         startClock()
         if (showClock) {
@@ -1113,183 +1258,277 @@ class SlideshowController(
         if (!shimmerHidden) {
             shimmer.startSweep()
         }
-        if (instant) {
-            // Resume: show the photo straight away (no fade-from-black gap).
-            showImmediate(target)
-        } else {
-            // Live in-room push: crossfade from the current photo into the just-pushed one.
-            transitionTo(target, autoFadeMs)
-        }
     }
 
     /** The id of the photo currently displayed, or null if there isn't one. */
     fun currentId(): String? = items.getOrNull(index)?.id
 
     fun showNext() {
-        if (items.isNotEmpty()) {
-            transitionTo(nextStart(index, curIsPair), SWIPE_FADE_MS)
+        if (!clockOnly && slots.isNotEmpty()) {
+            val next =
+                if (slotIndex + 1 >= slots.size) {
+                    if (slotsPivoted) rebuildSlots()
+                    0
+                } else {
+                    slotIndex + 1
+                }
+            transitionToSlot(next, SWIPE_FADE_MS)
         }
     }
 
     fun showPrevious() {
-        if (items.isNotEmpty()) {
-            transitionTo((index - 1 + items.size) % items.size, SWIPE_FADE_MS)
+        if (!clockOnly && slots.isNotEmpty()) {
+            transitionToSlot((slotIndex - 1 + slots.size) % slots.size, SWIPE_FADE_MS)
         }
     }
 
-    private fun scheduleAuto() {
+    private fun scheduleAuto(retrySingle: Boolean = false) {
         handler.removeCallbacks(autoTick)
-        if (running && items.size > 1) {
+        if (!running) {
+            return
+        }
+        if (slots.size > 1) {
             handler.postDelayed(autoTick, intervalMs)
+        } else if (retrySingle && slots.size == 1) {
+            handler.postDelayed(autoTick, max(intervalMs, SINGLE_RETRY_MS))
         }
     }
 
-    private val autoTick = Runnable {
-        if (running && items.isNotEmpty()) {
-            val step = if (curIsPair) 2 else 1
-            val next: Int
-            if (index + step >= items.size) {
-                // Wrapped a full loop: reshuffle so the next loop differs and
-                // doesn't open with a photo we just showed.
-                if (shuffle && items.size > 2) {
-                    smartShuffle(items)
-                }
-                next = 0
-            } else {
-                next = index + step
-            }
-            transitionTo(next, autoFadeMs)
-        }
-    }
+    private val autoTick = Runnable { advanceAuto() }
 
-    /** Show item i directly (no crossfade) — used for the first frame. */
-    private fun showImmediate(i: Int) {
-        val gen = ++animGen
-        val j = pairWith(i)
-        val isPair = j >= 0
-        val cb = ImageLoader.Callback { b ->
-            if (gen != animGen) {
-                return@Callback
-            }
-            if (b != null) {
-                back.setImageBitmap(b)
-                front.setImageDrawable(null)
-                front.alpha = 0f
-                index = i
-                curIsPair = isPair
-                status.text = ""
-                info.text = captionOf(i)
-                noteShown(i)
-                if (isPair) {
-                    noteShown(j)
-                }
-                hideShimmer()
-                kbPath = newKenBurnsPath(b)
-                applyKenBurnsStart(back, kbPath)
-                startKenBurnsOnBack(gen)
-                updateAmbient(b)
-                enhanceFilter = if (enhance) makeEnhance(b) else null
-                back.colorFilter = enhanceFilter
-            }
-            prefetchNext(nextStart(i, isPair))
-            scheduleAuto()
+    /** Advance to the next display slot, reshuffling cleanly when wrapping a full loop. */
+    private fun advanceAuto() {
+        if (!running || clockOnly || slots.isEmpty()) {
+            return
         }
-        if (isPair) {
-            loader.loadPair(items[i].id, items[j].id, reqW, reqH, screenPortrait, cb)
+        val nextSlot: Int
+        if (slotIndex + 1 >= slots.size) {
+            if (shuffle && items.size > 2) {
+                smartShuffle(items)
+                rebuildSlots()
+            } else if (slotsPivoted) {
+                rebuildSlots()
+            }
+            nextSlot = 0
         } else {
-            loader.load(items[i].id, reqW, reqH, zoomFill, cb)
+            nextSlot = slotIndex + 1
         }
+        transitionToSlot(nextSlot, autoFadeMs)
     }
 
-    /** Crossfade to start item [next]; loads async, safe to call mid-fade. */
-    private fun transitionTo(next: Int, fadeMs: Long) {
-        if (items.isEmpty()) {
+    /** Show slot [sIdx] directly (no crossfade) — used for the first frame and rotation. */
+    private fun showSlotImmediate(sIdx: Int) {
+        if (slots.isEmpty() || sIdx !in slots.indices) {
             return
         }
         handler.removeCallbacks(autoTick)
         val gen = ++animGen
-        val j = pairWith(next)
-        val isPair = j >= 0
-        val cb = ImageLoader.Callback { bmp ->
-            if (gen != animGen) {
-                return@Callback // superseded by a newer request
-            }
-            if (bmp == null) {
-                index = next
-                curIsPair = isPair
-                scheduleAuto()
-                return@Callback
-            }
-            front.animate().cancel()
-            front.setImageBitmap(bmp)
-            front.alpha = 0f
-            index = next
-            curIsPair = isPair
-            status.text = ""
-            info.text = captionOf(next)
-            noteShown(next)
-            if (isPair) {
-                noteShown(j)
-            }
-            hideShimmer()
-            // Incoming image shows the path's START transform during the fade; when it
-            // settles onto `back` we hand off at the same transform and animate to the end.
-            kbPath = newKenBurnsPath(bmp)
-            applyKenBurnsStart(front, kbPath)
-            enhanceFilter = if (enhance) makeEnhance(bmp) else null
-            front.colorFilter = enhanceFilter
-            front.animate().alpha(1f).setDuration(fadeMs).withEndAction {
-                if (gen != animGen) {
-                    return@withEndAction
+        val slot = slots[sIdx]
+        val slide = items[slot.primary]
+        if (playVideos && slide.isVideo) {
+            playVideoSlot(sIdx, slide, gen, VIDEO_IMMEDIATE_FADE_MS, immediate = true)
+            return
+        }
+        videoPlayer.stop()
+        loadPhotoSlot(sIdx, slot, gen, fadeMs = 0L, immediate = true)
+    }
+
+    /** Crossfade to display slot [nextSlot]; loads async, safe to call mid-fade. */
+    private fun transitionToSlot(
+        nextSlot: Int,
+        fadeMs: Long,
+    ) {
+        if (slots.isEmpty() || nextSlot !in slots.indices) {
+            return
+        }
+        handler.removeCallbacks(autoTick)
+        val gen = ++animGen
+        val slot = slots[nextSlot]
+        val slide = items[slot.primary]
+        if (playVideos && slide.isVideo) {
+            playVideoSlot(nextSlot, slide, gen, fadeMs, immediate = false)
+            return
+        }
+        loadPhotoSlot(nextSlot, slot, gen, fadeMs, immediate = false)
+    }
+
+    private fun loadPhotoSlot(
+        sIdx: Int,
+        slot: DisplaySlot,
+        gen: Long,
+        fadeMs: Long,
+        immediate: Boolean,
+        isVideoFallback: Boolean = false,
+    ) {
+        val cb =
+            ImageLoader.Callback { bmp ->
+                if (gen != animGen || !running) {
+                    return@Callback
                 }
-                back.setImageBitmap(bmp)
-                applyKenBurnsStart(back, kbPath)
-                back.colorFilter = enhanceFilter
-                front.alpha = 0f
-                applyKenBurnsStart(front, null) // reset incoming view for reuse
-                front.colorFilter = null
-                startKenBurnsOnBack(gen)
-                updateAmbient(bmp)
-                prefetchNext(nextStart(next, isPair))
-                scheduleAuto()
+                if (immediate) {
+                    applyImmediatePhoto(sIdx, slot, bmp, gen, isVideoFallback)
+                } else {
+                    applyCrossfadePhoto(sIdx, slot, bmp, fadeMs, gen, isVideoFallback)
+                }
             }
-        }
-        if (isPair) {
-            loader.loadPair(items[next].id, items[j].id, reqW, reqH, screenPortrait, cb)
+        if (slot.isPair) {
+            loader.loadPair(items[slot.primary].id, items[slot.secondary].id, reqW, reqH, screenPortrait, cb)
         } else {
-            loader.load(items[next].id, reqW, reqH, zoomFill, cb)
+            loader.load(items[slot.primary].id, reqW, reqH, zoomFill, cb)
         }
     }
 
-    /**
-     * Index this slide pairs with, or -1 if it doesn't pair. We pair two consecutive photos whose
-     * orientation is OPPOSITE the screen's, so together they fill it: portrait photos side-by-side
-     * on a landscape screen, landscape photos stacked top/bottom on a vertical screen. A photo that
-     * matches the screen orientation already fills it, so it's shown alone (full-screen).
-     */
-    private fun pairWith(start: Int): Int {
-        if (!pairs || items.size < 2 || start < 0 || start >= items.size) {
-            return -1
+    private fun applyImmediatePhoto(
+        sIdx: Int,
+        slot: DisplaySlot,
+        bmp: Bitmap?,
+        gen: Long,
+        isVideoFallback: Boolean,
+    ) {
+        if (bmp != null) {
+            back.setImageBitmap(bmp)
+            front.setImageDrawable(null)
+            front.alpha = 0f
+            commitSlotState(sIdx, slot)
+            hideShimmer()
+            kbPath = newKenBurnsPath(bmp)
+            applyKenBurnsStart(back, kbPath)
+            startKenBurnsOnBack(gen)
+            updateAmbient(bmp)
+            enhanceFilter = if (enhance) makeEnhance(bmp) else null
+            back.colorFilter = enhanceFilter
+        } else {
+            showLoadFailure(sIdx, slot)
         }
-        if (items[start].portrait == screenPortrait) {
-            return -1 // already fills the screen on its own
-        }
-        val j = start + 1
-        if (j >= items.size || items[j].portrait == screenPortrait) {
-            return -1 // next can't pair (fills screen alone, or loop wrap)
-        }
-        return j
+        prefetchNext(nextSlotIndex(sIdx))
+        scheduleAuto(retrySingle = bmp == null || isVideoFallback)
     }
 
-    /** The start index after this one, stepping over a pair, wrapping to 0. */
-    private fun nextStart(start: Int, isPair: Boolean): Int {
-        val n = start + if (isPair) 2 else 1
-        return if (n >= items.size) 0 else n
+    private fun applyCrossfadePhoto(
+        sIdx: Int,
+        slot: DisplaySlot,
+        bmp: Bitmap?,
+        fadeMs: Long,
+        gen: Long,
+        isVideoFallback: Boolean,
+    ) {
+        if (bmp == null) {
+            showLoadFailure(sIdx, slot)
+            scheduleAuto(retrySingle = true)
+            return
+        }
+        front.animate().cancel()
+        front.setImageBitmap(bmp)
+        front.alpha = 0f
+        commitSlotState(sIdx, slot)
+        hideShimmer()
+        kbPath = newKenBurnsPath(bmp)
+        applyKenBurnsStart(front, kbPath)
+        enhanceFilter = if (enhance) makeEnhance(bmp) else null
+        front.colorFilter = enhanceFilter
+        front.animate().alpha(1f).setDuration(fadeMs).withEndAction {
+            if (gen != animGen || !running) {
+                return@withEndAction
+            }
+            back.setImageBitmap(bmp)
+            applyKenBurnsStart(back, kbPath)
+            back.colorFilter = enhanceFilter
+            videoPlayer.stop()
+            front.alpha = 0f
+            applyKenBurnsStart(front, null)
+            front.colorFilter = null
+            startKenBurnsOnBack(gen)
+            updateAmbient(bmp)
+            prefetchNext(nextSlotIndex(sIdx))
+            scheduleAuto(retrySingle = isVideoFallback)
+        }
     }
 
-    private fun prefetchNext(startIndex: Int) {
-        if (items.size > 1 && startIndex >= 0 && startIndex < items.size) {
-            loader.prefetch(items[startIndex].id, reqW, reqH, zoomFill)
+    private fun playVideoSlot(
+        sIdx: Int,
+        slide: Slide,
+        gen: Long,
+        fadeMs: Long,
+        immediate: Boolean,
+    ) {
+        val url = slide.videoUrl ?: return
+        cancelKenBurns()
+        front.animate().cancel()
+        front.alpha = 0f
+        val slot = slots[sIdx]
+        val itemIdx = slot.primary
+        commitSlotState(sIdx, slot)
+        // Proactively cache the still poster during playback so offline/error fallbacks are instant.
+        loader.prefetch(slide.id, reqW, reqH, zoomFill)
+        videoPlayer.play(
+            videoUrl = url,
+            reqW = reqW,
+            reqH = reqH,
+            fadeMs = fadeMs,
+            loopSingle = slots.size <= 1,
+            callbacks =
+                object : VideoSlidePlayer.Callbacks {
+                    override fun onStarted() {
+                        if (gen != animGen || !running) return
+                        val curSlotIdx = SlidePlan.findSlotForItem(slots, itemIdx)
+                        status.text = ""
+                        info.text = captionOf(itemIdx)
+                        hideShimmer()
+                        ambientGlow.animate().alpha(0f).setDuration(300)
+                        prefetchNext(nextSlotIndex(curSlotIdx))
+                    }
+
+                    override fun onCompleted() {
+                        if (gen != animGen || !running) return
+                        slotIndex = SlidePlan.findSlotForItem(slots, itemIdx)
+                        advanceAuto()
+                    }
+
+                    override fun onFailed() {
+                        if (gen != animGen || !running) return
+                        // Resolve the current slot index in case rotation rebuilt slots during playback.
+                        val curSlotIdx = SlidePlan.findSlotForItem(slots, itemIdx)
+                        val curSlot = slots.getOrNull(curSlotIdx) ?: return
+                        loadPhotoSlot(curSlotIdx, curSlot, gen, fadeMs, immediate, isVideoFallback = true)
+                    }
+                },
+        )
+    }
+
+    private fun showLoadFailure(
+        sIdx: Int,
+        slot: DisplaySlot,
+    ) {
+        videoPlayer.stop()
+        commitSlotState(sIdx, slot)
+        if (back.drawable == null) {
+            status.text = "Couldn't load media — retrying…"
+        }
+    }
+
+    private fun commitSlotState(
+        sIdx: Int,
+        slot: DisplaySlot,
+    ) {
+        slotIndex = sIdx
+        index = slot.primary
+        status.text = ""
+        info.text = captionOf(slot.primary)
+        noteShown(slot.primary)
+        if (slot.isPair) {
+            noteShown(slot.secondary)
+        }
+    }
+
+    private fun nextSlotIndex(sIdx: Int): Int = if (slots.isEmpty()) 0 else (sIdx + 1) % slots.size
+
+    private fun prefetchNext(nextSlot: Int) {
+        if (slots.size <= 1 || nextSlot !in slots.indices) {
+            return
+        }
+        val slide = items[slots[nextSlot].primary]
+        if (!slide.isVideo) {
+            loader.prefetch(slide.id, reqW, reqH, zoomFill)
         }
     }
 
@@ -1326,7 +1565,10 @@ class SlideshowController(
     // ---------------------------------------------------------------- Ken Burns
 
     /** Put a view at the start of the current path (or reset to identity if off). */
-    private fun applyKenBurnsStart(v: View, p: KenBurns?) {
+    private fun applyKenBurnsStart(
+        v: View,
+        p: KenBurns?,
+    ) {
         if (p == null) {
             v.scaleX = 1f
             v.scaleY = 1f
@@ -1339,10 +1581,7 @@ class SlideshowController(
 
     /** Animate the settled image ([back]) along the path over the hold time. */
     private fun startKenBurnsOnBack(gen: Long) {
-        kbAnim?.let {
-            it.cancel()
-            kbAnim = null
-        }
+        cancelKenBurns()
         val p = kbPath ?: return
         val a = ValueAnimator.ofFloat(0f, 1f)
         // Run the pan/zoom over the hold (+ the outgoing fade), but cap it: with long "time per
@@ -1385,8 +1624,10 @@ class SlideshowController(
         val ty0: Float,
         val ty1: Float,
     ) {
-
-        fun applyAt(v: View, f: Float) {
+        fun applyAt(
+            v: View,
+            f: Float,
+        ) {
             val s = s0 + (s1 - s0) * f
             v.scaleX = s
             v.scaleY = s
@@ -1403,7 +1644,12 @@ class SlideshowController(
             /**
              * @param focus optional {fx, fy} in [0,1] image space to drift toward; null = random.
              */
-            fun random(w: Int, h: Int, r: Random, focus: FloatArray?): KenBurns {
+            fun random(
+                w: Int,
+                h: Int,
+                r: Random,
+                focus: FloatArray?,
+            ): KenBurns {
                 // Start at exact fill (scale 1.0, centred) and zoom IN to a gentle target. Pan
                 // starts at zero (1.0 has no cover slack) and grows linearly with the scale toward
                 // the end scale's slack — edge-safe at every point along the path.
@@ -1423,8 +1669,18 @@ class SlideshowController(
                 return KenBurns(1f, s1, 0f, tx1, 0f, ty1)
             }
 
-            private fun clamp(v: Float, lo: Float, hi: Float): Float =
-                if (v < lo) lo else if (v > hi) hi else v
+            private fun clamp(
+                v: Float,
+                lo: Float,
+                hi: Float,
+            ): Float =
+                if (v < lo) {
+                    lo
+                } else if (v > hi) {
+                    hi
+                } else {
+                    v
+                }
         }
     }
 
@@ -1539,12 +1795,13 @@ class SlideshowController(
             if (yearsAgo < 1) {
                 continue // taken today this year, not a memory
             }
-            val badge = if (yearsAgo == 1) {
-                "1 year ago today ✨"
-            } else {
-                "$yearsAgo years ago today ✨"
-            }
-            memories.add(Slide(s.id, badge, s.timeMs, s.portrait))
+            val badge =
+                if (yearsAgo == 1) {
+                    "1 year ago today ✨"
+                } else {
+                    "$yearsAgo years ago today ✨"
+                }
+            memories.add(Slide(s.id, badge, s.timeMs, s.portrait, s.videoUrl))
             it.remove()
         }
         if (memories.isEmpty()) {
@@ -1559,21 +1816,23 @@ class SlideshowController(
 
     // ---------------------------------------------------------------- clock + date
 
-    private val clockTick = object : Runnable {
-        override fun run() {
-            updateClock()
-            handler.postDelayed(this, 60000 - System.currentTimeMillis() % 60000)
+    private val clockTick =
+        object : Runnable {
+            override fun run() {
+                updateClock()
+                handler.postDelayed(this, 60000 - System.currentTimeMillis() % 60000)
+            }
         }
-    }
 
     // Sweeps the analog second hand. Only posted while the analog face is showing, so the other
     // faces (and the text clocks) still tick once a minute.
-    private val secondsTick = object : Runnable {
-        override fun run() {
-            if (showClock && clockFaceId == "analog") clockFaceView.invalidate()
-            handler.postDelayed(this, 1000L)
+    private val secondsTick =
+        object : Runnable {
+            override fun run() {
+                if (showClock && clockFaceId == "analog") clockFaceView.invalidate()
+                handler.postDelayed(this, 1000L)
+            }
         }
-    }
 
     private fun startClock() {
         handler.removeCallbacks(clockTick)
@@ -1585,11 +1844,12 @@ class SlideshowController(
 
     private fun updateClock() {
         val c = Calendar.getInstance()
-        nightTint.alpha = if (nightMode) {
-            warmthForHour(c.get(Calendar.HOUR_OF_DAY) + c.get(Calendar.MINUTE) / 60f)
-        } else {
-            0f
-        }
+        nightTint.alpha =
+            if (nightMode) {
+                warmthForHour(c.get(Calendar.HOUR_OF_DAY) + c.get(Calendar.MINUTE) / 60f)
+            } else {
+                0f
+            }
         val time = timeFmt.format(c.time)
         val date = dateFmt.format(c.time)
         // Centered low-light clock (no weather) — kept current even when the overlay is off.
@@ -1614,9 +1874,17 @@ class SlideshowController(
             val sb = SpannableStringBuilder("$date   ")
             val s = sb.length
             sb.append(" ")
+            val spanAlign =
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    ImageSpan.ALIGN_CENTER
+                } else {
+                    ImageSpan.ALIGN_BASELINE
+                }
             sb.setSpan(
-                ImageSpan(moonDrawable, ImageSpan.ALIGN_CENTER),
-                s, s + 1, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE,
+                ImageSpan(moonDrawable, spanAlign),
+                s,
+                s + 1,
+                Spannable.SPAN_EXCLUSIVE_EXCLUSIVE,
             )
             sb.append("  ").append(w.temp.toString()).append("°")
             dateLine.text = sb
@@ -1641,12 +1909,13 @@ class SlideshowController(
 
     // ---------------------------------------------------------------- weather
 
-    private val weatherTick = object : Runnable {
-        override fun run() {
-            refreshWeather()
-            handler.postDelayed(this, WEATHER_INTERVAL_MS)
+    private val weatherTick =
+        object : Runnable {
+            override fun run() {
+                refreshWeather()
+                handler.postDelayed(this, WEATHER_INTERVAL_MS)
+            }
         }
-    }
 
     private fun startWeather() {
         handler.removeCallbacks(weatherTick)
@@ -1655,21 +1924,23 @@ class SlideshowController(
     }
 
     private fun refreshWeather() {
-        loader.executor().execute {
-            val now = Weather.fetch(fahrenheit) ?: return@execute
+        loader.runIo {
+            val now = Weather.fetch(fahrenheit) ?: return@runIo
             handler.post {
+                if (!running) return@post
                 weather = now
                 updateClock()
             }
         }
     }
 
-    private val fortuneTick = object : Runnable {
-        override fun run() {
-            refreshFortune()
-            handler.postDelayed(this, FORTUNE_INTERVAL_MS)
+    private val fortuneTick =
+        object : Runnable {
+            override fun run() {
+                refreshFortune()
+                handler.postDelayed(this, FORTUNE_INTERVAL_MS)
+            }
         }
-    }
 
     /** Begin (or re-arm) the periodic fortune refresh — only when fortune mode is active. */
     private fun startFortune() {
@@ -1685,9 +1956,10 @@ class SlideshowController(
         if (!fortuneEnabled || noteText.isNotBlank()) {
             return
         }
-        loader.executor().execute {
+        loader.runIo {
             val line = Fortune.fetch() ?: Fortune.bundled()
             handler.post {
+                if (!running) return@post
                 fortuneLine = line
                 applyNote()
             }
@@ -1744,11 +2016,12 @@ class SlideshowController(
             }
             val band = w * 0.35f
             val cx = pos * w
-            paint.shader = LinearGradient(
-                cx - band, 0f, cx + band, 0f,
-                intArrayOf(0x00FFFFFF, 0x14FFFFFF, 0x00FFFFFF),
-                floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP,
-            )
+            paint.shader =
+                LinearGradient(
+                    cx - band, 0f, cx + band, 0f,
+                    intArrayOf(0x00FFFFFF, 0x14FFFFFF, 0x00FFFFFF),
+                    floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP,
+                )
             canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), paint)
         }
     }
@@ -1775,9 +2048,10 @@ class SlideshowController(
         private val flap = Path()
 
         override fun onBoundsChange(b: Rect) {
-            paperPaint.shader = LinearGradient(
-                0f, b.top.toFloat(), 0f, b.bottom.toFloat(), top, bottom, Shader.TileMode.CLAMP,
-            )
+            paperPaint.shader =
+                LinearGradient(
+                    0f, b.top.toFloat(), 0f, b.bottom.toFloat(), top, bottom, Shader.TileMode.CLAMP,
+                )
             val l = b.left.toFloat()
             val t = b.top.toFloat()
             val r = b.right.toFloat()
@@ -1818,8 +2092,13 @@ class SlideshowController(
             canvas.save()
             canvas.rotate(-7f, cx, cy)
             canvas.drawRoundRect(
-                cx - tapeW / 2f, cy - tapeH / 2f, cx + tapeW / 2f, cy + tapeH / 2f,
-                radiusPx * 0.6f, radiusPx * 0.6f, tapePaint,
+                cx - tapeW / 2f,
+                cy - tapeH / 2f,
+                cx + tapeW / 2f,
+                cy + tapeH / 2f,
+                radiusPx * 0.6f,
+                radiusPx * 0.6f,
+                tapePaint,
             )
             canvas.restore()
         }
@@ -1830,7 +2109,9 @@ class SlideshowController(
         }
 
         override fun setAlpha(alpha: Int) {}
+
         override fun setColorFilter(colorFilter: ColorFilter?) {}
+
         @Deprecated("required override", ReplaceWith("PixelFormat.TRANSLUCENT"))
         override fun getOpacity() = PixelFormat.TRANSLUCENT
     }
@@ -1864,6 +2145,7 @@ class SlideshowController(
     companion object {
         private const val TAG = "PortalFrame"
         private const val SLIDES_DIR = "slides"
+
         // Cap the Ken Burns animation length so long "time per photo" values (up to a day) don't
         // run a multi-hour ValueAnimator; past this the motion holds at its end frame.
         private const val KEN_BURNS_MAX_MS = 30_000L
@@ -1876,6 +2158,8 @@ class SlideshowController(
         private const val LONG_PRESS_MS = 700L // hold to open Photos setup
         private const val WEATHER_INTERVAL_MS = 30 * 60 * 1000L // refresh weather
         private const val FORTUNE_INTERVAL_MS = 60 * 60 * 1000L // a fresh wisdom line each hour
+        private const val VIDEO_IMMEDIATE_FADE_MS = 300L
+        private const val SINGLE_RETRY_MS = 30_000L // bounded retry for a failing single-item album
 
         /**
          * Warm-overlay strength by time of day (Ambient-EQ-lite): none in daylight,
