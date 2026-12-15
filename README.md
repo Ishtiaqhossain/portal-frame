@@ -84,7 +84,7 @@ on as the screensaver.
 |---|---|
 | **Language** | Kotlin 2.4.0 |
 | **UI** | Jetpack Compose + Android Views |
-| **SDK** | compileSdk 36 · minSdk 28 · targetSdk 29 |
+| **SDK** | compileSdk 36 · minSdk 27 · targetSdk 29 |
 | **Build** | Gradle · JDK 17 |
 | **CI** | Android Lint + detekt + ktlint on every push/PR |
 

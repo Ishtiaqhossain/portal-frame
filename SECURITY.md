@@ -31,9 +31,11 @@ project — but reports are appreciated and will be looked at.
   (`PhotoSources.matches`) — it persists only an empty value (clear) or a recognised Google Photos
   / iCloud shared-album link, ignoring anything else.
 
-- **`MainActivity` (exported).** The slideshow Activity is intentionally exported so it can be
-  launched for testing (`am start`) and by the screensaver trampoline. It displays photos only
-  and takes no untrusted parameters.
+- **`SlideshowComposeActivity` and `HomeLauncherActivity` (exported).** The slideshow Activity is
+  intentionally exported so it can be launched for testing (`am start`) and by the screensaver
+  trampoline. It displays photos only and takes no untrusted parameters. The `HomeLauncherActivity`
+  alias (`CATEGORY_HOME`) starts disabled by default and is only enabled if the user explicitly opts
+  into Home-screen mode on a dedicated photo frame.
 
 - **Local photo-drop server ("AirDrop for Portal").** `DropServerService` runs a small embedded
   HTTP server (`LocalDropServer`, raw `ServerSocket`) so a phone on the same Wi-Fi can open the
@@ -58,8 +60,10 @@ project — but reports are appreciated and will be looked at.
 
 - **Permissions.** `INTERNET`, `ACCESS_NETWORK_STATE`, `CAMERA` (on-device QR scan, optional),
   `FOREGROUND_SERVICE` (the always-on drop server), `RECEIVE_BOOT_COMPLETED` (restart it after a
-  reboot), and `WRITE_SECURE_SETTINGS` (granted once over ADB to keep Frame as the screensaver).
-  `android:allowBackup="false"`.
+  reboot), `WRITE_SECURE_SETTINGS` (granted once over ADB to keep Frame as the screensaver), and
+  `SYSTEM_ALERT_WINDOW` (optional, only used in Home-screen mode on devices without a system
+  navigation bar to show a floating "Back to Frame" button while visiting Android settings;
+  auto-hides on return or after 5 minutes). `android:allowBackup="false"`.
 
 ## Supported versions
 

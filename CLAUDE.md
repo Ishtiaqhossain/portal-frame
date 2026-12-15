@@ -20,7 +20,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 - Requires **JDK 17–21** (a newer/GraalVM JDK can fail AGP's `JdkImageTransform`; set `JAVA_HOME`)
   and an Android SDK (`ANDROID_SDK_ROOT`, or `local.properties` with
   `sdk.dir=` — git-ignored, never commit it).
-- Versions are pinned in `app/build.gradle.kts` (compileSdk 36, minSdk 28, targetSdk 29).
+- Versions are pinned in `app/build.gradle.kts` (compileSdk 36, minSdk 27, targetSdk 29).
 - Set/clear the album for testing without rebuilding:
   ```bash
   adb shell am broadcast -n com.portalhacks.frame/.ConfigReceiver --es url "https://photos.app.goo.gl/XXXX"

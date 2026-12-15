@@ -17,6 +17,7 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
@@ -45,6 +46,14 @@ class SlideshowComposeActivity : ComponentActivity() {
 
     private var currentAlbums: List<String> = emptyList()
     private var currentIds: List<String> = ArrayList()
+    private var homeMode = false
+
+    private val backCallback =
+        object : OnBackPressedCallback(false) {
+            override fun handleOnBackPressed() {
+                // Swallow Back only when acting as the dedicated Home launcher.
+            }
+        }
 
     // "AirDrop for Portal": photos arrive via the always-on DropServerService, which
     // broadcasts ACTION_UPLOAD when one lands so we can show it immediately.
@@ -85,6 +94,10 @@ class SlideshowComposeActivity : ComponentActivity() {
             screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
         }
 
+        homeMode = HomeLauncher.isHomeLaunch(this, intent)
+        backCallback.isEnabled = homeMode
+        onBackPressedDispatcher.addCallback(this, backCallback)
+
         loader = ImageLoader(this)
         // Run the LAN photo-drop server as an always-on foreground service so phones can
         // push photos anytime, not just while this slideshow is on screen.
@@ -93,12 +106,11 @@ class SlideshowComposeActivity : ComponentActivity() {
         val root = FrameLayout(this)
         controller = SlideshowController(this, root, loader).apply {
             setOnDismiss {
-                // Tap dismisses the screensaver. The dream launched us in our own task
-                // (FLAG_ACTIVITY_NEW_TASK) on top of whatever app the user had open, so
-                // just tearing this task down hands control back to that app — matching
-                // the stock Portal screensaver. (We used to force CATEGORY_HOME here,
-                // which always bounced the user to the launcher instead; see issue #3.)
-                finishAndRemoveTask()
+                // In screensaver mode, tap dismisses the dream back to whatever app was open
+                // (issue #3). In dedicated Home-launcher mode, ignore accidental single taps.
+                if (!homeMode) {
+                    finishAndRemoveTask()
+                }
             }
             // Portal's launcher won't show sideloaded app icons, so long-press the
             // slideshow to reach the setup/settings screen.
@@ -109,6 +121,13 @@ class SlideshowComposeActivity : ComponentActivity() {
         setContent {
             AndroidView(factory = { root }, modifier = Modifier.fillMaxSize())
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        homeMode = HomeLauncher.isHomeLaunch(this, intent)
+        backCallback.isEnabled = homeMode
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -138,6 +157,9 @@ class SlideshowComposeActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        homeMode = HomeLauncher.isHomeLaunch(this, intent)
+        backCallback.isEnabled = homeMode
+        ReturnOverlay.hide()
         // Clear any photo retained from a previous run so re-entering the frame
         // doesn't flash the old image before the first new frame loads.
         controller.blank()

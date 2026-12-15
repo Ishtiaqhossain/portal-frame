@@ -17,17 +17,16 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.core.content.ContextCompat
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -51,6 +50,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import java.io.File
 
 /**
@@ -60,22 +60,27 @@ import java.io.File
  * when a new photo arrives (the [DropServerService] broadcast). Reached from Settings.
  */
 class UploadsActivity : ComponentActivity() {
-
     private val loader by lazy { ImageLoader(this) }
     private val tick = mutableIntStateOf(0) // bumped to re-read the folder (resume / new upload)
     private var receiverRegistered = false
-    private val uploadReceiver = object : BroadcastReceiver() {
-        override fun onReceive(c: Context?, i: Intent?) {
-            tick.intValue++
+    private val uploadReceiver =
+        object : BroadcastReceiver() {
+            override fun onReceive(
+                c: Context?,
+                i: Intent?,
+            ) {
+                tick.intValue++
+            }
         }
-    }
 
     override fun onResume() {
         super.onResume()
         tick.intValue++
         if (!receiverRegistered) {
             ContextCompat.registerReceiver(
-                this, uploadReceiver, IntentFilter(DropServerService.ACTION_UPLOAD),
+                this,
+                uploadReceiver,
+                IntentFilter(DropServerService.ACTION_UPLOAD),
                 ContextCompat.RECEIVER_NOT_EXPORTED,
             )
             receiverRegistered = true
@@ -99,12 +104,13 @@ class UploadsActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent {
             MaterialTheme(
-                colorScheme = darkColorScheme(
-                    primary = PortalColors.Blue,
-                    onPrimary = PortalColors.OnPrimary,
-                    background = PortalColors.Bg,
-                    surface = PortalColors.Surface,
-                ),
+                colorScheme =
+                    darkColorScheme(
+                        primary = PortalColors.Blue,
+                        onPrimary = PortalColors.OnPrimary,
+                        background = PortalColors.Bg,
+                        surface = PortalColors.Surface,
+                    ),
                 typography = rememberInterTypography(this),
             ) {
                 UploadsScreen()
@@ -123,14 +129,27 @@ class UploadsActivity : ComponentActivity() {
                 .padding(start = 24.dp, end = 24.dp, top = 72.dp, bottom = 16.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.heightIn(min = 56.dp).clip(RoundedCornerShape(12.dp))
+                        .background(PortalColors.Surface)
+                        .clickable(onClickLabel = "Back to Settings") { finish() }
+                        .padding(horizontal = 16.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("← Back", color = PortalColors.Text, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                }
+                Spacer(Modifier.width(16.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
                         "Photos from phones",
-                        color = PortalColors.Text, fontSize = 30.sp, fontWeight = FontWeight.Bold,
+                        color = PortalColors.Text,
+                        fontSize = 30.sp,
+                        fontWeight = FontWeight.Bold,
                     )
                     Text(
                         if (files.isEmpty()) "None yet" else "${files.size} added",
-                        color = PortalColors.TextMuted, fontSize = 16.sp,
+                        color = PortalColors.TextMuted,
+                        fontSize = 16.sp,
                     )
                 }
                 if (files.isNotEmpty()) {
@@ -151,7 +170,9 @@ class UploadsActivity : ComponentActivity() {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
                         "No photos yet.\nScan the QR in Frame Settings to add some from a phone.",
-                        color = PortalColors.TextMuted, fontSize = 18.sp, textAlign = TextAlign.Center,
+                        color = PortalColors.TextMuted,
+                        fontSize = 18.sp,
+                        textAlign = TextAlign.Center,
                     )
                 }
             } else {
@@ -182,7 +203,11 @@ class UploadsActivity : ComponentActivity() {
                 },
                 confirmButton = {
                     TextButton(
-                        onClick = { LocalUploads.clearAll(ctx); files = emptyList(); confirmClear = false },
+                        onClick = {
+                            LocalUploads.clearAll(ctx)
+                            files = emptyList()
+                            confirmClear = false
+                        },
                         modifier = Modifier.heightIn(min = 56.dp),
                     ) { Text("Remove all", color = PortalColors.Red, fontSize = 17.sp) }
                 },
@@ -198,7 +223,10 @@ class UploadsActivity : ComponentActivity() {
 
     /** One grid cell: a square thumbnail with a 64dp, labelled delete target. */
     @Composable
-    private fun Thumb(file: File, onDelete: () -> Unit) {
+    private fun Thumb(
+        file: File,
+        onDelete: () -> Unit,
+    ) {
         var bmp by remember(file.path) { mutableStateOf<android.graphics.Bitmap?>(null) }
         LaunchedEffect(file.path) {
             loader.load(file.absolutePath, 300, 300, true, ImageLoader.Callback { b -> bmp = b })

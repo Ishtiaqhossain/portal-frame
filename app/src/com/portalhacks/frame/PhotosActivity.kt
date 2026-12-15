@@ -58,7 +58,6 @@ import java.util.Locale
  */
 @Suppress("DEPRECATION")
 class PhotosActivity : Activity() {
-
     private val main = Handler(Looper.getMainLooper())
     private val reader = QRCodeReader()
 
@@ -163,10 +162,12 @@ class PhotosActivity : Activity() {
 
     // ---------------------------------------------------------------- prefs
 
-    private fun prefs(): SharedPreferences =
-        getSharedPreferences(ConfigReceiver.PREFS, MODE_PRIVATE)
+    private fun prefs(): SharedPreferences = getSharedPreferences(ConfigReceiver.PREFS, MODE_PRIVATE)
 
-    private fun topMargin(v: View, dp: Int) {
+    private fun topMargin(
+        v: View,
+        dp: Int,
+    ) {
         var lp = v.layoutParams as? LinearLayout.LayoutParams
         if (lp == null) {
             lp = LinearLayout.LayoutParams(MATCH, WRAP)
@@ -211,7 +212,12 @@ class PhotosActivity : Activity() {
     }
 
     /** A compact, content-width filled button (not full-bleed like the card buttons). */
-    private fun pillButton(label: String, fill: Int, textColor: Int, onClick: () -> Unit): Button {
+    private fun pillButton(
+        label: String,
+        fill: Int,
+        textColor: Int,
+        onClick: () -> Unit,
+    ): Button {
         val b = Button(this)
         b.text = label
         b.isAllCaps = false
@@ -236,7 +242,56 @@ class PhotosActivity : Activity() {
 
     // ------------------------------------------------------ Scanner
 
+    private fun colWidth(): Int = Math.min(Ui.dp(this, 640f), resources.displayMetrics.widthPixels - Ui.dp(this, 48f))
+
+    /** Shared manual album-URL field + Done (and optional Cancel) controls. */
+    private fun addManualEntryControls(
+        container: LinearLayout,
+        withCancel: Boolean,
+    ) {
+        val edit = Ui.field(this, "Paste a Google Photos or iCloud link")
+        edit.setSingleLine(true)
+        edit.inputType = InputType.TYPE_CLASS_TEXT or
+            InputType.TYPE_TEXT_VARIATION_URI or
+            InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        container.addView(edit)
+
+        val done = pillButton("Done", Ui.BLUE, Ui.TEXT) { addTypedAlbum(edit) }
+        if (withCancel) {
+            val row =
+                LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.END
+                }
+            val cancel =
+                pillButton("Cancel", CANCEL_FILL, Ui.TEXT) {
+                    hideKeyboard(edit)
+                    finish()
+                }
+            row.addView(cancel)
+            val doneLp =
+                LinearLayout.LayoutParams(WRAP, WRAP).apply {
+                    leftMargin = Ui.dp(this@PhotosActivity, 12f)
+                }
+            row.addView(done, doneLp)
+            topMargin(row, 18)
+            container.addView(row)
+        } else {
+            val doneLp =
+                LinearLayout.LayoutParams(WRAP, WRAP).apply {
+                    topMargin = Ui.dp(this@PhotosActivity, 14f)
+                    gravity = Gravity.END
+                }
+            done.layoutParams = doneLp
+            container.addView(done)
+        }
+    }
+
     private fun startScan() {
+        if (Camera.getNumberOfCameras() <= 0) {
+            showManualOnly()
+            return
+        }
         if (checkSelfPermission(android.Manifest.permission.CAMERA)
             != PackageManager.PERMISSION_GRANTED
         ) {
@@ -244,6 +299,23 @@ class PhotosActivity : Activity() {
             return
         }
         showScanner()
+    }
+
+    private fun showManualOnly() {
+        root.removeAllViews()
+        val col =
+            LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+            }
+        col.addView(sectionHeading("Add a shared album"), LinearLayout.LayoutParams(MATCH, WRAP))
+        addManualEntryControls(col, withCancel = true)
+
+        val lp =
+            FrameLayout.LayoutParams(colWidth(), WRAP).apply {
+                gravity = Gravity.CENTER
+            }
+        root.addView(col, lp)
     }
 
     override fun onRequestPermissionsResult(
@@ -255,8 +327,8 @@ class PhotosActivity : Activity() {
             if (results.isNotEmpty() && results[0] == PackageManager.PERMISSION_GRANTED) {
                 showScanner()
             } else {
-                toast("Camera permission is needed to scan the QR code")
-                finish()
+                toast("Camera unavailable — enter the album link manually")
+                showManualOnly()
             }
         }
     }
@@ -284,25 +356,30 @@ class PhotosActivity : Activity() {
         // the view's *background* (always drawn) so it reliably composites over the camera
         // SurfaceView — the same path the blue box border uses.
         val mask = View(this)
-        mask.background = object : Drawable() {
-            private val paint = Paint().apply { color = Color.BLACK }
-            override fun draw(canvas: Canvas) {
-                val r = bounds
-                val half = boxSize / 2
-                val l = (r.centerX() - half).toFloat()
-                val t = (boxCenterY - half).toFloat()
-                val rt = (r.centerX() + half).toFloat()
-                val bt = (boxCenterY + half).toFloat()
-                canvas.drawRect(r.left.toFloat(), r.top.toFloat(), r.right.toFloat(), t, paint)
-                canvas.drawRect(r.left.toFloat(), bt, r.right.toFloat(), r.bottom.toFloat(), paint)
-                canvas.drawRect(r.left.toFloat(), t, l, bt, paint)
-                canvas.drawRect(rt, t, r.right.toFloat(), bt, paint)
+        mask.background =
+            object : Drawable() {
+                private val paint = Paint().apply { color = Color.BLACK }
+
+                override fun draw(canvas: Canvas) {
+                    val r = bounds
+                    val half = boxSize / 2
+                    val l = (r.centerX() - half).toFloat()
+                    val t = (boxCenterY - half).toFloat()
+                    val rt = (r.centerX() + half).toFloat()
+                    val bt = (boxCenterY + half).toFloat()
+                    canvas.drawRect(r.left.toFloat(), r.top.toFloat(), r.right.toFloat(), t, paint)
+                    canvas.drawRect(r.left.toFloat(), bt, r.right.toFloat(), r.bottom.toFloat(), paint)
+                    canvas.drawRect(r.left.toFloat(), t, l, bt, paint)
+                    canvas.drawRect(rt, t, r.right.toFloat(), bt, paint)
+                }
+
+                override fun setAlpha(alpha: Int) {}
+
+                override fun setColorFilter(colorFilter: ColorFilter?) {}
+
+                @Deprecated("required override", ReplaceWith("PixelFormat.TRANSLUCENT"))
+                override fun getOpacity() = PixelFormat.TRANSLUCENT
             }
-            override fun setAlpha(alpha: Int) {}
-            override fun setColorFilter(colorFilter: ColorFilter?) {}
-            @Deprecated("required override", ReplaceWith("PixelFormat.TRANSLUCENT"))
-            override fun getOpacity() = PixelFormat.TRANSLUCENT
-        }
         f.addView(mask, FrameLayout.LayoutParams(MATCH, MATCH))
 
         // Top-aligned target box (Portal blue) so the user knows where to aim the QR.
@@ -316,7 +393,7 @@ class PhotosActivity : Activity() {
         f.addView(box, bp)
 
         // Centred max-width columns so nothing spans the whole screen.
-        val colW = Math.min(Ui.dp(this, 640f), resources.displayMetrics.widthPixels - Ui.dp(this, 48f))
+        val colW = colWidth()
 
         // Title sits in the slim strip above the top-aligned window.
         val title = TextView(this)
@@ -360,19 +437,7 @@ class PhotosActivity : Activity() {
         val manualHeadingLp = LinearLayout.LayoutParams(MATCH, WRAP)
         manualHeadingLp.topMargin = Ui.dp(this, 56f)
         belowBox.addView(manualHeading, manualHeadingLp)
-
-        val edit = Ui.field(this, "Paste a Google Photos or iCloud link")
-        edit.setSingleLine(true)
-        edit.inputType = InputType.TYPE_CLASS_TEXT or
-            InputType.TYPE_TEXT_VARIATION_URI or
-            InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-        belowBox.addView(edit)
-        val done = pillButton("Done", Ui.BLUE, 0xFFF0F0F0.toInt()) { addTypedAlbum(edit) }
-        val doneLp = LinearLayout.LayoutParams(WRAP, WRAP)
-        doneLp.topMargin = Ui.dp(this, 14f)
-        doneLp.gravity = Gravity.END
-        done.layoutParams = doneLp
-        belowBox.addView(done)
+        addManualEntryControls(belowBox, withCancel = false)
 
         val belowLp = FrameLayout.LayoutParams(colW, WRAP)
         belowLp.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
@@ -381,18 +446,25 @@ class PhotosActivity : Activity() {
 
         root.addView(f)
 
-        surface.holder.addCallback(object : SurfaceHolder.Callback {
-            override fun surfaceCreated(h: SurfaceHolder) {
-                openCamera(h)
-            }
+        surface.holder.addCallback(
+            object : SurfaceHolder.Callback {
+                override fun surfaceCreated(h: SurfaceHolder) {
+                    openCamera(h)
+                }
 
-            override fun surfaceChanged(h: SurfaceHolder, fmt: Int, w: Int, height: Int) {
-            }
+                override fun surfaceChanged(
+                    h: SurfaceHolder,
+                    fmt: Int,
+                    w: Int,
+                    height: Int,
+                ) {
+                }
 
-            override fun surfaceDestroyed(h: SurfaceHolder) {
-                stopCamera()
-            }
-        })
+                override fun surfaceDestroyed(h: SurfaceHolder) {
+                    stopCamera()
+                }
+            },
+        )
     }
 
     private fun openCamera(holder: SurfaceHolder) {
@@ -452,9 +524,10 @@ class PhotosActivity : Activity() {
                 val ranges = pr.supportedPreviewFpsRange // each is [min,max] in fps*1000
                 // Prefer the range with the highest minimum (most aggressive exposure-time cap),
                 // breaking ties on the highest max.
-                val best = ranges?.maxWithOrNull(
-                    compareBy({ it[0] }, { it[1] }),
-                )
+                val best =
+                    ranges?.maxWithOrNull(
+                        compareBy({ it[0] }, { it[1] }),
+                    )
                 if (best != null) {
                     pr.setPreviewFpsRange(best[0], best[1])
                 }
@@ -539,8 +612,8 @@ class PhotosActivity : Activity() {
             )
         } catch (e: Exception) {
             Log.e(TAG, "camera open failed", e)
-            toast("Couldn't open the camera")
-            finish()
+            toast("Couldn't open the camera — enter the album link manually")
+            showManualOnly()
         }
     }
 
@@ -552,12 +625,13 @@ class PhotosActivity : Activity() {
     private fun previewDisplayOrientation(cameraId: Int): Int {
         val info = Camera.CameraInfo()
         Camera.getCameraInfo(cameraId, info)
-        val degrees = when (windowManager.defaultDisplay.rotation) {
-            Surface.ROTATION_90 -> 90
-            Surface.ROTATION_180 -> 180
-            Surface.ROTATION_270 -> 270
-            else -> 0
-        }
+        val degrees =
+            when (windowManager.defaultDisplay.rotation) {
+                Surface.ROTATION_90 -> 90
+                Surface.ROTATION_180 -> 180
+                Surface.ROTATION_270 -> 270
+                else -> 0
+            }
         return if (info.facing == Camera.CameraInfo.CAMERA_FACING_FRONT) {
             (360 - (info.orientation + degrees) % 360) % 360
         } else {
@@ -572,71 +646,81 @@ class PhotosActivity : Activity() {
      * harder on a portrait screen, making it look zoomed in vertical though the camera isn't. A
      * 90°/270° rotation swaps width/height. Decode is unaffected — it reads the raw frame.
      */
-    private fun sizePreviewToAspect(previewW: Int, previewH: Int, orientation: Int) {
+    private fun sizePreviewToAspect(
+        previewW: Int,
+        previewH: Int,
+        orientation: Int,
+    ) {
         val s = surface ?: return
         val rotated = orientation == 90 || orientation == 270
         val aspectW = if (rotated) previewH else previewW
         val aspectH = if (rotated) previewW else previewH
         if (aspectW == 0 || aspectH == 0) return
         val dm = resources.displayMetrics
-        val scale = Math.min(
-            dm.widthPixels.toFloat() / aspectW,
-            dm.heightPixels.toFloat() / aspectH,
-        )
-        s.layoutParams = FrameLayout.LayoutParams(
-            (aspectW * scale).toInt(),
-            (aspectH * scale).toInt(),
-        ).apply { gravity = Gravity.CENTER }
+        val scale =
+            Math.min(
+                dm.widthPixels.toFloat() / aspectW,
+                dm.heightPixels.toFloat() / aspectH,
+            )
+        s.layoutParams =
+            FrameLayout.LayoutParams(
+                (aspectW * scale).toInt(),
+                (aspectH * scale).toInt(),
+            ).apply { gravity = Gravity.CENTER }
         s.requestLayout()
     }
 
-    private val previewCb = Camera.PreviewCallback { data, _ ->
-        if (scanning && data != null && previewW != 0) {
-            frameCount++
-            if (frameCount == 1) {
-                Log.i(
-                    TAG,
-                    "QR scan: first frame " + previewW + "x" + previewH +
-                        " bytes=" + data.size,
-                )
-            }
-            // Closed-loop exposure: nudge the zoom toward a target brightness so the AE exposes the
-            // bright screen down out of clipping. Hold a few frames after each change for the AE to
-            // re-settle before judging again.
-            if (autoExpZoom) {
-                if (zoomSettle > 0) {
-                    zoomSettle--
-                } else {
-                    val luma = centerLuma(data, previewW, previewH)
-                    val moved = when {
-                        luma > EXP_BRIGHT && curZoom < maxZoomIdx -> {
-                            curZoom = Math.min(maxZoomIdx, curZoom + zoomStep()); true
+    private val previewCb =
+        Camera.PreviewCallback { data, _ ->
+            if (scanning && data != null && previewW != 0) {
+                frameCount++
+                if (frameCount == 1) {
+                    Log.i(
+                        TAG,
+                        "QR scan: first frame " + previewW + "x" + previewH +
+                            " bytes=" + data.size,
+                    )
+                }
+                // Closed-loop exposure: nudge the zoom toward a target brightness so the AE exposes the
+                // bright screen down out of clipping. Hold a few frames after each change for the AE to
+                // re-settle before judging again.
+                if (autoExpZoom) {
+                    if (zoomSettle > 0) {
+                        zoomSettle--
+                    } else {
+                        val luma = centerLuma(data, previewW, previewH)
+                        val moved =
+                            when {
+                                luma > EXP_BRIGHT && curZoom < maxZoomIdx -> {
+                                    curZoom = Math.min(maxZoomIdx, curZoom + zoomStep())
+                                    true
+                                }
+                                luma < EXP_DARK && curZoom > 0 -> {
+                                    curZoom = Math.max(0, curZoom - zoomStep())
+                                    true
+                                }
+                                else -> false
+                            }
+                        if (moved) {
+                            applyZoom(curZoom)
+                            zoomSettle = AE_SETTLE_FRAMES
                         }
-                        luma < EXP_DARK && curZoom > 0 -> {
-                            curZoom = Math.max(0, curZoom - zoomStep()); true
+                        if (frameCount % 30 == 1) {
+                            Log.i(TAG, "QR exp: centerLuma=$luma zoom=$curZoom/$maxZoomIdx")
                         }
-                        else -> false
-                    }
-                    if (moved) {
-                        applyZoom(curZoom)
-                        zoomSettle = AE_SETTLE_FRAMES
-                    }
-                    if (frameCount % 30 == 1) {
-                        Log.i(TAG, "QR exp: centerLuma=$luma zoom=$curZoom/$maxZoomIdx")
                     }
                 }
-            }
-            // Decode every frame: the Camera1 callback naturally drops frames while we're busy,
-            // so this self-throttles to whatever the CPU sustains rather than fixed half-rate.
-            val text = tryDecode(data, previewW, previewH)
-            if (text != null) {
-                scanning = false // stop processing further frames until we decide
-                main.post { onQr(text) }
-            } else if (frameCount % 30 == 1) {
-                Log.i(TAG, "QR scan: " + frameCount + " frames, no QR decoded yet")
+                // Decode every frame: the Camera1 callback naturally drops frames while we're busy,
+                // so this self-throttles to whatever the CPU sustains rather than fixed half-rate.
+                val text = tryDecode(data, previewW, previewH)
+                if (text != null) {
+                    scanning = false // stop processing further frames until we decide
+                    main.post { onQr(text) }
+                } else if (frameCount % 30 == 1) {
+                    Log.i(TAG, "QR scan: " + frameCount + " frames, no QR decoded yet")
+                }
             }
         }
-    }
 
     /**
      * Try to decode a QR from an NV21 luma plane.
@@ -649,7 +733,11 @@ class PhotosActivity : Activity() {
      * Skipping the rotations on a landscape-only device (Portal Go) cuts decode work ~3× per frame,
      * which keeps the frame rate up so sharp frames actually get a decode pass.
      */
-    private fun tryDecode(data: ByteArray, w: Int, h: Int): String? {
+    private fun tryDecode(
+        data: ByteArray,
+        w: Int,
+        h: Int,
+    ): String? {
         decodeAllRegions(data, w, h)?.let { return it }
         if (tuning.decodeRotations) {
             decodeAllRegions(rotateLuma(data, w, h, true), h, w)?.let { return it }
@@ -663,7 +751,11 @@ class PhotosActivity : Activity() {
      * each tried normal + mirrored (the front camera may deliver mirrored frames). Cropping in
      * gives a small/distant QR more pixels per module.
      */
-    private fun decodeAllRegions(data: ByteArray, w: Int, h: Int): String? {
+    private fun decodeAllRegions(
+        data: ByteArray,
+        w: Int,
+        h: Int,
+    ): String? {
         decodeRegion(data, w, h, 0, 0, w, h, false)?.let { return it }
         decodeRegion(data, w, h, 0, 0, w, h, true)?.let { return it }
         for (frac in floatArrayOf(0.6f, 0.4f)) {
@@ -681,7 +773,12 @@ class PhotosActivity : Activity() {
      * returning a w*h Y-only buffer with the dimensions swapped (caller passes h as the new
      * width, w as the new height). Chroma is dropped: [PlanarYUVLuminanceSource] reads only luma.
      */
-    private fun rotateLuma(data: ByteArray, w: Int, h: Int, cw: Boolean): ByteArray {
+    private fun rotateLuma(
+        data: ByteArray,
+        w: Int,
+        h: Int,
+        cw: Boolean,
+    ): ByteArray {
         val out = ByteArray(w * h)
         if (cw) {
             for (y in 0 until h) {
@@ -707,11 +804,12 @@ class PhotosActivity : Activity() {
         rh: Int,
         mirror: Boolean,
     ): String? {
-        val src = try {
-            PlanarYUVLuminanceSource(data, w, h, left, top, rw, rh, mirror)
-        } catch (e: Exception) {
-            return null
-        }
+        val src =
+            try {
+                PlanarYUVLuminanceSource(data, w, h, left, top, rw, rh, mirror)
+            } catch (e: Exception) {
+                return null
+            }
         // Hybrid binarizer is best for sharp images; the global-histogram one sometimes wins on
         // the soft, low-contrast frames this fixed-focus wide camera produces. And a blown-out
         // bright screen often binarizes as a negative, so try the inverted luma too. Each combo
@@ -752,7 +850,11 @@ class PhotosActivity : Activity() {
      * sparsely. Drives the exposure loop: this region tracks the screen, so a high value means the
      * screen is blown out and the zoom should fill more to make the AE expose down.
      */
-    private fun centerLuma(data: ByteArray, w: Int, h: Int): Int {
+    private fun centerLuma(
+        data: ByteArray,
+        w: Int,
+        h: Int,
+    ): Int {
         val x0 = w / 4
         val x1 = w * 3 / 4
         val y0 = h / 4
@@ -809,6 +911,7 @@ class PhotosActivity : Activity() {
     companion object {
         private const val TAG = "PortalFrame"
         private const val REQ_CAMERA = 1
+        private const val CANCEL_FILL = 0xFF2B2B2B.toInt()
         private const val AE_SETTLE_FRAMES = 3 // frames to let the AE settle after a zoom change
         private const val EXP_BRIGHT = 165 // center luma above this = blown out → zoom in (AE down)
         private const val EXP_DARK = 95 // center luma below this = too dark → zoom out

@@ -25,7 +25,7 @@ android {
 
     defaultConfig {
         applicationId = "com.portalhacks.frame"
-        minSdk = 28
+        minSdk = 27
         targetSdk = 29
         versionCode = 14
         versionName = "1.2.0"
