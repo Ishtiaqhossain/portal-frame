@@ -5,7 +5,6 @@ import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
-import java.net.URL
 import java.util.LinkedHashSet
 import java.util.regex.Pattern
 
@@ -19,7 +18,6 @@ import java.util.regex.Pattern
  * back to bundled images when this returns empty.
  */
 internal object GooglePhotosSource : PhotoProvider {
-
     override val displayName = "Google Photos"
 
     override fun matches(url: String): Boolean =
@@ -30,37 +28,44 @@ internal object GooglePhotosSource : PhotoProvider {
     private const val IMG_WIDTH = 1280
 
     // Start of each media item: ["<AF1Qip mediaKey>",["https://lh3...
-    private val ITEM: Pattern = Pattern.compile(
-        "\\[\"AF1Qip[A-Za-z0-9_\\-]+\",\\[\"https://lh3\\.googleusercontent\\.com/",
-    )
+    private val ITEM: Pattern =
+        Pattern.compile(
+            "\\[\"AF1Qip[A-Za-z0-9_\\-]+\",\\[\"https://lh3\\.googleusercontent\\.com/",
+        )
 
     // First thumbnail (base url, width, height) within an item.
-    private val THUMB: Pattern = Pattern.compile(
-        "\"(https://lh3\\.googleusercontent\\.com/[^\"]+?)\",(\\d{2,5}),(\\d{2,5})",
-    )
+    private val THUMB: Pattern =
+        Pattern.compile(
+            "\"(https://lh3\\.googleusercontent\\.com/[^\"]+?)\",(\\d{2,5}),(\\d{2,5})",
+        )
 
     // Capture time (ms) , "mediaId" , tzOffset(ms)
-    private val DATE: Pattern = Pattern.compile(
-        ",(\\d{13}),\"[A-Za-z0-9_\\-]+\",(-?\\d{5,9}),",
-    )
+    private val DATE: Pattern =
+        Pattern.compile(
+            ",(\\d{13}),\"[A-Za-z0-9_\\-]+\",(-?\\d{5,9}),",
+        )
 
-    // The only reliable POSITIVE video signal: a transcoded download URL on this
-    // host. The earlier heuristics (absence of EXIF/filesize, "video-only"
-    // metadata keys) were false-positives that discarded ~95% of a large mixed
-    // album as "videos" — see isVideo().
+    // Positive video signals in Google Photos' share-page payload:
+    //  - VIDEO_MARKER: an inline transcoded download URL (present on some responses).
+    //  - VIDEO_EXT_KEY: Google Photos' video metadata extension ("76647426":[durationMs,...]),
+    //    distinct from Motion Photos ("146008172") and absent on still photos.
     private const val VIDEO_MARKER = "video-downloads.googleusercontent.com"
+    private const val VIDEO_EXT_KEY = "\"76647426\":"
 
-    private val SHARE_URL: Pattern = Pattern.compile(
-        "(https://photos\\.google\\.com/share/[A-Za-z0-9_\\-]+\\?key=[A-Za-z0-9_\\-]+)",
-    )
+    private val SHARE_URL: Pattern =
+        Pattern.compile(
+            "(https://photos\\.google\\.com/share/[A-Za-z0-9_\\-]+\\?key=[A-Za-z0-9_\\-]+)",
+        )
 
     // Album name from the share page's Open Graph title (content/property order varies).
-    private val OG_TITLE_A: Pattern = Pattern.compile(
-        "<meta[^>]+property=\"og:title\"[^>]+content=\"([^\"]*)\"",
-    )
-    private val OG_TITLE_B: Pattern = Pattern.compile(
-        "<meta[^>]+content=\"([^\"]*)\"[^>]+property=\"og:title\"",
-    )
+    private val OG_TITLE_A: Pattern =
+        Pattern.compile(
+            "<meta[^>]+property=\"og:title\"[^>]+content=\"([^\"]*)\"",
+        )
+    private val OG_TITLE_B: Pattern =
+        Pattern.compile(
+            "<meta[^>]+content=\"([^\"]*)\"[^>]+property=\"og:title\"",
+        )
 
     @Throws(Exception::class)
     override fun fetch(shareUrl: String): Album {
@@ -76,7 +81,7 @@ internal object GooglePhotosSource : PhotoProvider {
             }
         }
         val title = parseTitle(html)
-        Log.i(TAG, "Google Photos album: ${slides.size} photos, title='$title'")
+        Log.i(TAG, "Google Photos album: ${slides.size} item(s), title='$title'")
         return Album(title, slides)
     }
 
@@ -88,16 +93,16 @@ internal object GooglePhotosSource : PhotoProvider {
                 return ""
             }
         }
-        val t = m.group(1)!!
-            .replace("&amp;", "&").replace("&#39;", "'").replace("&quot;", "\"").trim()
+        val t =
+            m.group(1)!!
+                .replace("&amp;", "&").replace("&#39;", "'").replace("&quot;", "\"").trim()
         // The generic site title isn't an album name.
         return if (t.equals("Google Photos", ignoreCase = true)) "" else t
     }
 
-    private fun parse(html: String): List<Slide> {
+    internal fun parse(html: String): List<Slide> {
         val out = ArrayList<Slide>()
         val seen: MutableSet<String> = LinkedHashSet()
-
         val starts = ArrayList<Int>()
         val im = ITEM.matcher(html)
         while (im.find()) {
@@ -105,54 +110,40 @@ internal object GooglePhotosSource : PhotoProvider {
         }
         var videos = 0
         for (k in starts.indices) {
-            val s = starts[k]
-            val e = if (k + 1 < starts.size) starts[k + 1] else html.length
-            val item = html.substring(s, e)
-
-            val tm = THUMB.matcher(item)
-            if (!tm.find()) {
-                continue
-            }
-            val w = tm.group(2)!!.toInt()
-            val h = tm.group(3)!!.toInt()
-            if (w < 256 || h < 256) {
-                continue
-            }
-
-            if (isVideo(item)) {
+            val end = if (k + 1 < starts.size) starts[k + 1] else html.length
+            val slide = parseItem(html.substring(starts[k], end), seen) ?: continue
+            if (slide.isVideo) {
                 videos++
-                continue
             }
-
-            var base = tm.group(1)!!
-            val eq = base.indexOf('=')
-            if (eq > 0) {
-                base = base.substring(0, eq)
-            }
-            base = base.replace("\\/", "/")
-            if (!seen.add(base)) {
-                continue
-            }
-            val tms = captureMillis(item)
-            // Caption is derived at display time (album · relative time); keep only
-            // the raw capture instant and the portrait flag here.
-            out.add(Slide(base + "=w" + IMG_WIDTH, null, tms, h > w))
+            out.add(slide)
         }
         if (videos > 0) {
-            Log.i(TAG, "skipped $videos video(s)")
+            Log.i(TAG, "found $videos video(s) in album")
         }
         return out
     }
 
-    /**
-     * Treat a media item as a video only on the reliable positive signal — a
-     * transcoded `video-downloads` URL. We deliberately do NOT infer "video" from
-     * the absence of EXIF/filesize or from "unexpected" metadata keys: those
-     * heuristics false-positived on most photos of a large mixed album and dropped
-     * them. A video whose marker is lazy-loaded (absent here) just shows its still
-     * poster frame, which is fine for a photo frame.
-     */
-    private fun isVideo(item: String): Boolean = item.contains(VIDEO_MARKER)
+    private fun parseItem(
+        item: String,
+        seen: MutableSet<String>,
+    ): Slide? {
+        val tm = THUMB.matcher(item)
+        if (!tm.find()) return null
+        val w = tm.group(2)!!.toInt()
+        val h = tm.group(3)!!.toInt()
+        if (w < 256 || h < 256) return null
+        var base = tm.group(1)!!
+        val eq = base.indexOf('=')
+        if (eq > 0) {
+            base = base.substring(0, eq)
+        }
+        base = base.replace("\\/", "/")
+        if (!seen.add(base)) return null
+        val video = item.contains(VIDEO_EXT_KEY) || item.contains(VIDEO_MARKER)
+        val posterUrl = "$base=w$IMG_WIDTH"
+        val videoUrl = if (video) "$base=m22" else null
+        return Slide(posterUrl, null, captureMillis(item), h > w, videoUrl)
+    }
 
     /**
      * Capture instant in epoch millis, shifted by the photo's timezone offset so
@@ -178,16 +169,9 @@ internal object GooglePhotosSource : PhotoProvider {
 
     @Throws(Exception::class)
     private fun httpGet(urlStr: String?): String {
-        if (urlStr == null || !urlStr.startsWith("https://")) {
-            throw IOException("refusing non-HTTPS album URL")
-        }
         var c: HttpURLConnection? = null
         try {
-            c = URL(urlStr).openConnection() as HttpURLConnection
-            c.instanceFollowRedirects = true
-            c.connectTimeout = 15000
-            c.readTimeout = 20000
-            c.setRequestProperty("User-Agent", ImageLoader.UA)
+            c = openHttpsConnection(urlStr, followRedirects = true)
             c.setRequestProperty("Accept-Language", "en-US,en;q=0.9")
             val code = c.responseCode
             Log.i(TAG, "album http $code -> ${c.url}")
