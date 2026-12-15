@@ -17,9 +17,9 @@ import androidx.exifinterface.media.ExifInterface
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.math.BigInteger
 import java.net.HttpURLConnection
-import java.net.URL
 import java.security.MessageDigest
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -34,7 +34,6 @@ import kotlin.math.roundToInt
  * the screen size. A small in-memory LRU caches recently shown bitmaps.
  */
 class ImageLoader(context: Context) {
-
     fun interface Callback {
         fun onLoaded(b: Bitmap?)
     }
@@ -47,18 +46,17 @@ class ImageLoader(context: Context) {
 
     init {
         val maxKb = (Runtime.getRuntime().maxMemory() / 1024).toInt()
-        mem = object : LruCache<String, Bitmap>(maxKb / 6) {
-            override fun sizeOf(key: String, value: Bitmap): Int {
-                return value.byteCount / 1024
+        mem =
+            object : LruCache<String, Bitmap>(maxKb / 6) {
+                override fun sizeOf(
+                    key: String,
+                    value: Bitmap,
+                ): Int {
+                    return value.byteCount / 1024
+                }
             }
-        }
         cacheDir = File(ctx.cacheDir, "photos")
         cacheDir.mkdirs()
-    }
-
-    /** Shared background pool — reused for album fetches too. */
-    fun executor(): ExecutorService {
-        return io
     }
 
     /** Stop the background pool. Call from an owning Activity's onDestroy so its two
@@ -67,14 +65,20 @@ class ImageLoader(context: Context) {
         io.shutdown()
     }
 
-    fun load(id: String, reqW: Int, reqH: Int, zoomFill: Boolean, cb: Callback) {
-        val key = fillKey(id, zoomFill)
+    fun load(
+        id: String,
+        reqW: Int,
+        reqH: Int,
+        zoomFill: Boolean,
+        cb: Callback,
+    ) {
+        val key = imageCacheFillKey(id, reqW, reqH, zoomFill)
         val cached = mem.get(key)
         if (cached != null) {
             cb.onLoaded(cached)
             return
         }
-        io.execute {
+        runIo {
             val bmp = loadSync(id, reqW, reqH, zoomFill)
             if (bmp != null) {
                 mem.put(key, bmp)
@@ -84,12 +88,17 @@ class ImageLoader(context: Context) {
     }
 
     /** Warm the cache for an id without a UI callback. */
-    fun prefetch(id: String, reqW: Int, reqH: Int, zoomFill: Boolean) {
-        val key = fillKey(id, zoomFill)
+    fun prefetch(
+        id: String,
+        reqW: Int,
+        reqH: Int,
+        zoomFill: Boolean,
+    ) {
+        val key = imageCacheFillKey(id, reqW, reqH, zoomFill)
         if (mem.get(key) != null) {
             return
         }
-        io.execute {
+        runIo {
             val b = loadSync(id, reqW, reqH, zoomFill)
             if (b != null) {
                 mem.put(key, b)
@@ -97,10 +106,15 @@ class ImageLoader(context: Context) {
         }
     }
 
-    /** Cache key that distinguishes the two fill modes (zoom-crop vs whole photo + blur). */
-    private fun fillKey(id: String, zoomFill: Boolean): String = if (zoomFill) "$id|z" else "$id|f"
+    /** Submit [task] to the background pool, returning false if the pool has already shut down. */
+    internal fun runIo(task: () -> Unit): Boolean = io.tryExecute(task)
 
-    private fun loadSync(id: String, reqW: Int, reqH: Int, zoomFill: Boolean): Bitmap? {
+    private fun loadSync(
+        id: String,
+        reqW: Int,
+        reqH: Int,
+        zoomFill: Boolean,
+    ): Bitmap? {
         return try {
             val raw = decodeRaw(id, reqW, reqH) ?: return null
             composeFill(raw, reqW, reqH, zoomFill)
@@ -112,7 +126,11 @@ class ImageLoader(context: Context) {
 
     /** Decode the source bitmap (downloading + disk-caching remote ids first). */
     @Throws(Exception::class)
-    private fun decodeRaw(id: String, reqW: Int, reqH: Int): Bitmap? {
+    private fun decodeRaw(
+        id: String,
+        reqW: Int,
+        reqH: Int,
+    ): Bitmap? {
         if (id.startsWith("http")) {
             val f = File(cacheDir, md5(id) + ".img")
             if (!f.exists() || f.length() == 0L) {
@@ -137,18 +155,22 @@ class ImageLoader(context: Context) {
      * failure so the caller can skip the pair.
      */
     fun loadPair(
-        id1: String, id2: String,
-        reqW: Int, reqH: Int, stackVertical: Boolean, cb: Callback
+        id1: String,
+        id2: String,
+        reqW: Int,
+        reqH: Int,
+        stackVertical: Boolean,
+        cb: Callback,
     ) {
-        // A paired photo only gets half the screen, so it's always center-cropped to fill its
-        // half — the "zoom to fill" setting applies only to single, full-screen photos.
-        val key = "$id1|$id2|${if (stackVertical) "v" else "h"}"
+        // Each paired photo gets half the screen; close-aspect shots fill their half while
+        // much wider/taller shots fit whole over a blurred fill so edges aren't cropped.
+        val key = "$id1|$id2|${reqW}x$reqH|${if (stackVertical) "v" else "h"}"
         val cached = mem.get(key)
         if (cached != null) {
             cb.onLoaded(cached)
             return
         }
-        io.execute {
+        runIo {
             var out: Bitmap? = null
             var a: Bitmap? = null
             var b: Bitmap? = null
@@ -181,7 +203,12 @@ class ImageLoader(context: Context) {
         }
     }
 
-    private fun decodeFile(path: String, reqW: Int, reqH: Int, applyExif: Boolean = false): Bitmap? {
+    private fun decodeFile(
+        path: String,
+        reqW: Int,
+        reqH: Int,
+        applyExif: Boolean = false,
+    ): Bitmap? {
         val o = BitmapFactory.Options()
         o.inJustDecodeBounds = true
         BitmapFactory.decodeFile(path, o)
@@ -196,14 +223,19 @@ class ImageLoader(context: Context) {
      * their rotation in EXIF (the raw pixels are unrotated) and BitmapFactory ignores it, so
      * without this a portrait photo pushed from a phone shows up sideways.
      */
-    private fun applyExifOrientation(bmp: Bitmap, path: String): Bitmap {
-        val orientation = try {
-            ExifInterface(path).getAttributeInt(
-                ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL,
-            )
-        } catch (e: Exception) {
-            ExifInterface.ORIENTATION_NORMAL
-        }
+    private fun applyExifOrientation(
+        bmp: Bitmap,
+        path: String,
+    ): Bitmap {
+        val orientation =
+            try {
+                ExifInterface(path).getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL,
+                )
+            } catch (e: Exception) {
+                ExifInterface.ORIENTATION_NORMAL
+            }
         val m = Matrix()
         when (orientation) {
             ExifInterface.ORIENTATION_ROTATE_90 -> m.postRotate(90f)
@@ -211,8 +243,14 @@ class ImageLoader(context: Context) {
             ExifInterface.ORIENTATION_ROTATE_270 -> m.postRotate(270f)
             ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> m.postScale(-1f, 1f)
             ExifInterface.ORIENTATION_FLIP_VERTICAL -> m.postScale(1f, -1f)
-            ExifInterface.ORIENTATION_TRANSPOSE -> { m.postRotate(90f); m.postScale(-1f, 1f) }
-            ExifInterface.ORIENTATION_TRANSVERSE -> { m.postRotate(270f); m.postScale(-1f, 1f) }
+            ExifInterface.ORIENTATION_TRANSPOSE -> {
+                m.postRotate(90f)
+                m.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_TRANSVERSE -> {
+                m.postRotate(270f)
+                m.postScale(-1f, 1f)
+            }
             else -> return bmp // normal / undefined — nothing to do
         }
         return try {
@@ -227,7 +265,11 @@ class ImageLoader(context: Context) {
     }
 
     @Throws(Exception::class)
-    private fun decodeAsset(assetPath: String, reqW: Int, reqH: Int): Bitmap? {
+    private fun decodeAsset(
+        assetPath: String,
+        reqW: Int,
+        reqH: Int,
+    ): Bitmap? {
         val o = BitmapFactory.Options()
         o.inJustDecodeBounds = true
         var `in` = ctx.assets.open(assetPath)
@@ -241,7 +283,12 @@ class ImageLoader(context: Context) {
         return b
     }
 
-    private fun sampleSize(w: Int, h: Int, reqW: Int, reqH: Int): Int {
+    private fun sampleSize(
+        w: Int,
+        h: Int,
+        reqW: Int,
+        reqH: Int,
+    ): Int {
         if (reqW <= 0 || reqH <= 0 || w <= 0 || h <= 0) {
             return 1
         }
@@ -252,74 +299,83 @@ class ImageLoader(context: Context) {
         return s
     }
 
-    private fun download(urlStr: String?, dest: File): Boolean {
-        if (urlStr == null || !urlStr.startsWith("https://")) {
-            Log.w(TAG, "refusing non-HTTPS image URL")
-            return false
-        }
-        var c: HttpURLConnection? = null
-        try {
-            c = URL(urlStr).openConnection() as HttpURLConnection
-            c.instanceFollowRedirects = true
-            c.connectTimeout = 15000
-            c.readTimeout = 20000
-            c.setRequestProperty("User-Agent", UA)
-            val code = c.responseCode
-            if (code != 200) {
-                Log.w(TAG, "image http $code for $urlStr")
-                return false
+    private fun download(
+        urlStr: String?,
+        dest: File,
+    ): Boolean {
+        val lock = DOWNLOAD_LOCKS[(dest.name.hashCode() and Int.MAX_VALUE) % DOWNLOAD_LOCK_STRIPES]
+        synchronized(lock) {
+            if (dest.exists() && dest.length() > 0L) {
+                return true
             }
-            val tmp = File(dest.absolutePath + ".tmp")
-            val `in` = BufferedInputStream(c.inputStream)
-            val out = FileOutputStream(tmp)
-            val buf = ByteArray(8192)
-            var n: Int
-            var total = 0
-            while (`in`.read(buf).also { n = it } != -1) {
-                total += n
-                if (total > MAX_IMAGE_BYTES) {
-                    out.close()
-                    `in`.close()
-                    tmp.delete()
-                    Log.w(TAG, "image exceeds $MAX_IMAGE_BYTES bytes: $urlStr")
+            var c: HttpURLConnection? = null
+            var tmp: File? = null
+            try {
+                c = openHttpsConnection(urlStr, followRedirects = true)
+                val code = c.responseCode
+                if (code != 200) {
+                    Log.w(TAG, "image http $code for $urlStr")
                     return false
                 }
-                out.write(buf, 0, n)
+                val file = File(dest.absolutePath + ".tmp")
+                tmp = file
+                BufferedInputStream(c.inputStream).use { input ->
+                    FileOutputStream(file).use { out ->
+                        val buf = ByteArray(8192)
+                        var n: Int
+                        var total = 0
+                        while (input.read(buf).also { n = it } != -1) {
+                            total += n
+                            if (total > MAX_IMAGE_BYTES) {
+                                throw IOException("image exceeds $MAX_IMAGE_BYTES bytes")
+                            }
+                            out.write(buf, 0, n)
+                        }
+                        out.flush()
+                    }
+                }
+                return file.renameTo(dest) || (dest.exists() && dest.length() > 0L)
+            } catch (e: Exception) {
+                tmp?.delete()
+                Log.e(TAG, "download failed $urlStr", e)
+                return false
+            } finally {
+                c?.disconnect()
             }
-            out.flush()
-            out.close()
-            `in`.close()
-            return tmp.renameTo(dest)
-        } catch (e: Exception) {
-            Log.e(TAG, "download failed $urlStr", e)
-            return false
-        } finally {
-            c?.disconnect()
         }
     }
 
     companion object {
         private const val TAG = "PortalFrame"
 
-        const val UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) " +
-            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+        const val UA =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) " +
+                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 
         // Cap a single image download so a hostile/oversized response can't fill the
         // cache disk or blow up decoding (a photo thumbnail is well under this).
         private const val MAX_IMAGE_BYTES = 30 * 1024 * 1024
+        private const val PAIR_CROP_ASPECT_LIMIT = 1.25f
+        private const val DOWNLOAD_LOCK_STRIPES = 16
+        private val DOWNLOAD_LOCKS = Array(DOWNLOAD_LOCK_STRIPES) { Any() }
 
         /**
          * Compose [src] into a screen-sized frame. [zoomFill] = center-crop to fill (zoom in,
          * cropping the overflow); otherwise the whole photo fit-centred over a blurred fill.
          */
-        private fun composeFill(src: Bitmap?, screenW: Int, screenH: Int, zoomFill: Boolean): Bitmap? {
+        private fun composeFill(
+            src: Bitmap?,
+            screenW: Int,
+            screenH: Int,
+            zoomFill: Boolean,
+        ): Bitmap? {
             if (src == null || screenW <= 0 || screenH <= 0) {
                 return src
             }
             val out = Bitmap.createBitmap(screenW, screenH, Bitmap.Config.ARGB_8888)
             val c = Canvas(out)
             val p = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
-            drawComposed(c, p, src, 0, 0, screenW, screenH, zoomFill)
+            drawComposed(c, p, src, Rect(0, 0, screenW, screenH), zoomFill)
             if (src != out) {
                 src.recycle()
             }
@@ -327,13 +383,18 @@ class ImageLoader(context: Context) {
         }
 
         /**
-         * Two photos sharing the screen, each center-cropped to fill its half (a half-screen photo
-         * is always zoomed to fill — the "zoom to fill" setting is only for single photos), with a
-         * thin black seam between. [stackVertical] splits top/bottom (landscape photos on a vertical
-         * screen); otherwise side-by-side. Recycles [a]/[b].
+         * Two photos sharing the screen with a thin black seam between. Shots within
+         * [PAIR_CROP_ASPECT_LIMIT] of their half-screen slot center-crop to fill cleanly; wider
+         * or taller shots fit whole over a blurred fill so edges aren't cut off. [stackVertical]
+         * splits top/bottom (landscape photos on a vertical screen); otherwise side-by-side.
+         * Recycles [a]/[b].
          */
         private fun composePair(
-            a: Bitmap, b: Bitmap, screenW: Int, screenH: Int, stackVertical: Boolean
+            a: Bitmap,
+            b: Bitmap,
+            screenW: Int,
+            screenH: Int,
+            stackVertical: Boolean,
         ): Bitmap {
             val out = Bitmap.createBitmap(screenW, screenH, Bitmap.Config.ARGB_8888)
             val c = Canvas(out)
@@ -343,14 +404,40 @@ class ImageLoader(context: Context) {
             if (stackVertical) {
                 val gap = max(2, screenH / 300)
                 val half = (screenH - gap) / 2
-                drawComposed(c, p, a, 0, 0, screenW, half, true)
-                drawComposed(c, p, b, 0, half + gap, screenW, screenH - half - gap, true)
+                drawComposed(
+                    c,
+                    p,
+                    a,
+                    Rect(0, 0, screenW, half),
+                    shouldCropPairSlot(a.width, a.height, screenW, half),
+                )
+                val bottomH = screenH - half - gap
+                drawComposed(
+                    c,
+                    p,
+                    b,
+                    Rect(0, half + gap, screenW, screenH),
+                    shouldCropPairSlot(b.width, b.height, screenW, bottomH),
+                )
                 c.drawRect(0f, half.toFloat(), screenW.toFloat(), (half + gap).toFloat(), seam)
             } else {
                 val gap = max(2, screenW / 300)
                 val half = (screenW - gap) / 2
-                drawComposed(c, p, a, 0, 0, half, screenH, true)
-                drawComposed(c, p, b, half + gap, 0, screenW - half - gap, screenH, true)
+                drawComposed(
+                    c,
+                    p,
+                    a,
+                    Rect(0, 0, half, screenH),
+                    shouldCropPairSlot(a.width, a.height, half, screenH),
+                )
+                val rightW = screenW - half - gap
+                drawComposed(
+                    c,
+                    p,
+                    b,
+                    Rect(half + gap, 0, screenW, screenH),
+                    shouldCropPairSlot(b.width, b.height, rightW, screenH),
+                )
                 c.drawRect(half.toFloat(), 0f, (half + gap).toFloat(), screenH.toFloat(), seam)
             }
             a.recycle()
@@ -359,18 +446,42 @@ class ImageLoader(context: Context) {
         }
 
         /**
-         * Draw [src] into the rect ([left],[top],[w]×[h]). [zoomFill] = center-crop to FILL the
-         * rect (zoom in, crop the overflow). Otherwise the whole photo is fit-centred (never
-         * cropped) over a blurred, center-cropped fill behind a gentle scrim. Does not recycle [src].
+         * Center-crop a paired photo only when its aspect ratio is within [PAIR_CROP_ASPECT_LIMIT]
+         * of the half-screen slot (e.g. 4:3/3:4 photos on 16:10 or 16:9 screens); wider/taller
+         * shots fit whole over blurred fill so sides or heads aren't cut off.
+         */
+        internal fun shouldCropPairSlot(
+            srcW: Int,
+            srcH: Int,
+            slotW: Int,
+            slotH: Int,
+        ): Boolean {
+            if (min(srcW, srcH) <= 0 || min(slotW, slotH) <= 0) {
+                return true
+            }
+            val srcA = srcW.toFloat() / srcH.toFloat()
+            val slotA = slotW.toFloat() / slotH.toFloat()
+            val ratio = if (srcA > slotA) srcA / slotA else slotA / srcA
+            return ratio <= PAIR_CROP_ASPECT_LIMIT
+        }
+
+        /**
+         * Draw [src] into [dst]. [zoomFill] = center-crop to FILL the rect (zoom in, crop the
+         * overflow). Otherwise the whole photo is fit-centred (never cropped) over a blurred,
+         * center-cropped fill behind a gentle scrim. Does not recycle [src].
          */
         private fun drawComposed(
-            c: Canvas, p: Paint, src: Bitmap?,
-            left: Int, top: Int, w: Int, h: Int, zoomFill: Boolean
+            c: Canvas,
+            p: Paint,
+            src: Bitmap?,
+            dst: Rect,
+            zoomFill: Boolean,
         ) {
-            if (src == null || w <= 0 || h <= 0) {
+            val w = dst.width()
+            val h = dst.height()
+            if (src == null || min(w, h) <= 0) {
                 return
             }
-            val dst = Rect(left, top, left + w, top + h)
             if (zoomFill) {
                 c.drawBitmap(src, centerCropRect(src.width, src.height, w, h), dst, p)
                 return
@@ -380,7 +491,10 @@ class ImageLoader(context: Context) {
             val bh = max(1, h / 16)
             val small = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
             Canvas(small).drawBitmap(
-                src, centerCropRect(src.width, src.height, bw, bh), Rect(0, 0, bw, bh), p
+                src,
+                centerCropRect(src.width, src.height, bw, bh),
+                Rect(0, 0, bw, bh),
+                p,
             )
             boxBlur(small, 3, 2)
             c.drawBitmap(small, Rect(0, 0, bw, bh), dst, p)
@@ -392,11 +506,16 @@ class ImageLoader(context: Context) {
 
             // Sharp foreground: whole photo, fit-centered (no crop).
             val fc = fitCenterRect(src.width, src.height, w, h)
-            fc.offset(left.toFloat(), top.toFloat())
+            fc.offset(dst.left.toFloat(), dst.top.toFloat())
             c.drawBitmap(src, null, fc, p)
         }
 
-        private fun centerCropRect(sw: Int, sh: Int, dw: Int, dh: Int): Rect {
+        private fun centerCropRect(
+            sw: Int,
+            sh: Int,
+            dw: Int,
+            dh: Int,
+        ): Rect {
             val srcA = sw / sh.toFloat()
             val dstA = dw / dh.toFloat()
             val cw: Int
@@ -417,7 +536,12 @@ class ImageLoader(context: Context) {
             return Rect(cx, cy, cx + cw, cy + ch)
         }
 
-        private fun fitCenterRect(sw: Int, sh: Int, dw: Int, dh: Int): RectF {
+        internal fun fitCenterRect(
+            sw: Int,
+            sh: Int,
+            dw: Int,
+            dh: Int,
+        ): RectF {
             val scale = min(dw / sw.toFloat(), dh / sh.toFloat())
             val w = sw * scale
             val h = sh * scale
@@ -426,7 +550,11 @@ class ImageLoader(context: Context) {
             return RectF(left, top, left + w, top + h)
         }
 
-        private fun boxBlur(bmp: Bitmap, radius: Int, passes: Int) {
+        private fun boxBlur(
+            bmp: Bitmap,
+            radius: Int,
+            passes: Int,
+        ) {
             val w = bmp.width
             val h = bmp.height
             if (w <= 0 || h <= 0) {
@@ -442,7 +570,13 @@ class ImageLoader(context: Context) {
             bmp.setPixels(a, 0, w, 0, 0, w, h)
         }
 
-        private fun boxH(`in`: IntArray, out: IntArray, w: Int, h: Int, r: Int) {
+        private fun boxH(
+            `in`: IntArray,
+            out: IntArray,
+            w: Int,
+            h: Int,
+            r: Int,
+        ) {
             for (y in 0 until h) {
                 val row = y * w
                 for (x in 0 until w) {
@@ -467,7 +601,13 @@ class ImageLoader(context: Context) {
             }
         }
 
-        private fun boxV(`in`: IntArray, out: IntArray, w: Int, h: Int, r: Int) {
+        private fun boxV(
+            `in`: IntArray,
+            out: IntArray,
+            w: Int,
+            h: Int,
+            r: Int,
+        ) {
             for (x in 0 until w) {
                 for (y in 0 until h) {
                     var aa = 0
@@ -502,3 +642,11 @@ class ImageLoader(context: Context) {
         }
     }
 }
+
+/** Cache key distinguishing screen dimensions and fill mode so rotation never reuses a stale orientation. */
+internal fun imageCacheFillKey(
+    id: String,
+    reqW: Int,
+    reqH: Int,
+    zoomFill: Boolean,
+): String = "$id|${reqW}x$reqH|${if (zoomFill) "z" else "f"}"

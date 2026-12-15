@@ -13,11 +13,12 @@ project — but reports are appreciated and will be looked at.
 
 ## Trust model & hardening
 
-- **Network.** The app only talks to the photo providers' hosts (Google Photos / iCloud and their
-  image CDNs), always over **HTTPS**. Cleartext traffic is disabled via
-  `res/xml/network_security_config.xml`, and the album fetch (`PhotoSources` → `GooglePhotosSource`
-  / `ApplePhotosSource`) and image download (`ImageLoader`) both refuse non-HTTPS URLs and cap
-  response sizes to avoid memory/disk exhaustion from a hostile or oversized response.
+- **Network.** Outbound traffic goes only to the configured photo providers (Google Photos / iCloud
+  and their image CDNs) plus the optional clock/note widgets (GeoJS and Open-Meteo for weather,
+  Advice Slip for fortunes), always over **HTTPS**. Cleartext traffic is disabled via
+  `res/xml/network_security_config.xml`, all outbound HTTP calls share `openHttpsConnection` (which
+  refuses non-HTTPS URLs), and image/album downloads cap response sizes to avoid memory/disk
+  exhaustion from a hostile or oversized response.
 
 - **Public shared albums only.** Providers read **public, link-shared** albums via their public
   share endpoints — Google Photos by scraping the share page (the Library API was deprecated
