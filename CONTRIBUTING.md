@@ -54,6 +54,8 @@ Then either launch the **Frame** app icon (setup/settings) or set it as the scre
 
 - `app/src/com/portalhacks/frame/` — sources (all Kotlin).
   - `SlideshowComposeActivity` / `SlideshowController` — the full-screen slideshow.
+  - `SlidePlan` / `AlbumRetryTracker` — pure display-slot planner and per-cycle offline retry backoff.
+  - `Http` / `Executors` — shared HTTPS-only connection helper and shutdown-safe executor submission.
   - `FrameDreamService` — the screensaver trampoline that launches the slideshow.
   - `SettingsActivity` (Compose) — the home-screen setup/settings UI.
   - `PhotosActivity` (Android Views) — camera QR scanner + manual link entry.
@@ -67,6 +69,7 @@ Then either launch the **Frame** app icon (setup/settings) or set it as the scre
     (token), `DropServerStatus` (bound port/URL) and `QrCodes` (ZXing encode) back the on-screen QR;
     `UploadsActivity` is the on-device grid to view/delete them. Plaintext + LAN-only + token-gated
     by design — see `SECURITY.md`.
+- `app/test/` — JVM unit tests (`./gradlew testDebugUnitTest`).
 - `app/res/`, `app/assets/` — resources, fonts, sample slides.
 - `config/detekt/`, `app/*-baseline.xml`, `app/config/ktlint/` — static-analysis config/baselines.
 - `tools/` — pure-stdlib Python helpers that generate the sample slides and launcher icon.

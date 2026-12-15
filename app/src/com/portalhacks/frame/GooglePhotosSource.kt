@@ -5,7 +5,6 @@ import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
-import java.net.URL
 import java.util.LinkedHashSet
 import java.util.regex.Pattern
 
@@ -178,16 +177,9 @@ internal object GooglePhotosSource : PhotoProvider {
 
     @Throws(Exception::class)
     private fun httpGet(urlStr: String?): String {
-        if (urlStr == null || !urlStr.startsWith("https://")) {
-            throw IOException("refusing non-HTTPS album URL")
-        }
         var c: HttpURLConnection? = null
         try {
-            c = URL(urlStr).openConnection() as HttpURLConnection
-            c.instanceFollowRedirects = true
-            c.connectTimeout = 15000
-            c.readTimeout = 20000
-            c.setRequestProperty("User-Agent", ImageLoader.UA)
+            c = openHttpsConnection(urlStr, followRedirects = true)
             c.setRequestProperty("Accept-Language", "en-US,en;q=0.9")
             val code = c.responseCode
             Log.i(TAG, "album http $code -> ${c.url}")
